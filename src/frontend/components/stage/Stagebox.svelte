@@ -27,6 +27,7 @@
     import Variable from "../slide/views/Variable.svelte"
     import Clock from "../system/Clock.svelte"
     import Movebox from "../system/Movebox.svelte"
+    import PresentationSlide from "./items/PresentationSlide.svelte"
     import SlideNotes from "./items/SlideNotes.svelte"
     import SlideText from "./items/SlideText.svelte"
     import { getCustomStageLabel, getSlideTextItems, stageItemToItem, updateStageShow } from "./stage"
@@ -198,7 +199,7 @@
     // Exclude slide_text from Stagebox autosize - it uses Textbox's own autosize instead
     // Stagebox autosize is for SlideNotes, SlideProgress, VideoTime, etc.
     $: isAutoSized = item?.type === "text" ? (item.textFit || "none") !== "none" : item?.textFit !== "none"
-    $: autoSizeEnabled = item?.type === "current_output" || item?.type === "slide_text" ? false : isAutoSized
+    $: autoSizeEnabled = item?.type === "current_output" || item?.type === "slide_text" || item?.type === "presentation_slide" ? false : isAutoSized
 
     let alignElem
     let size = 100
@@ -482,6 +483,8 @@
                             <p>{$outputs[outputWindowId]?.name || $allOutputs[outputWindowId]?.name || ""}</p>
                         </div>
                     {/if}
+                {:else if item.type === "presentation_slide"}
+                    <PresentationSlide {currentSlide} stageItem={item} {slideOffset} {edit} />
                 {:else if item.type === "slide_text" || id.includes("slide")}
                     {#if (item.type ? item.includeMedia : !id.includes("_text")) && currentBackground}
                         {@const slideBackground = slideOffset === 0 ? currentBackground : slideOffset === 1 ? currentBackground.next : slideOffset === 2 ? currentBackground.next2 : null}

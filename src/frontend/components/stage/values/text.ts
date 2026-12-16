@@ -1,5 +1,16 @@
 import { splitIntoRows, textSections, type EditBoxSection } from "../../edit/values/boxes"
 
+// external presentation slide (PowerPoint, LibreOffice): 0 = current (live), 1 = next...
+export const presentationSlideSections: { [key: string]: EditBoxSection } = {
+    default: {
+        inputs: splitIntoRows([
+            { id: "slideOffset", type: "number", value: 0, values: { label: "edit.slide_offset", min: -10, max: 20 } },
+            { id: "presentation.liveVideo", type: "checkbox", value: true, values: { label: "stage.presentation_live_video" } },
+            { id: "presentation.showNumber", type: "checkbox", value: false, values: { label: "stage.presentation_show_number" } }
+        ])
+    }
+}
+
 export const slideTextSections: { [key: string]: EditBoxSection } = {
     default: {
         inputs: splitIntoRows([

@@ -1225,7 +1225,8 @@
         "effect": "Effect",
         "slide_text": "Slide text",
         "slide_notes": "Slide notes",
-        "current_output": "Output window"
+        "current_output": "Output window",
+        "presentation_slide": "Presentation slide"
     },
     "borders": {
         "solid": "Solid",
@@ -1356,6 +1357,10 @@
         "current_slide": "Current slide",
         "next_slide_text": "Next slide text",
         "next_slide": "Next slide",
+        "current_presentation_slide": "Current presentation slide",
+        "next_presentation_slide": "Next presentation slide",
+        "presentation_live_video": "Live video of the current slide",
+        "presentation_show_number": "Show slide number",
         "output": "Output",
         "video_time": "Video time",
         "video_countdown": "Video countdown",
@@ -1432,6 +1437,8 @@
         "next_item_on_last_slide": "Arrow left/right changes project item on first/last slide",
         "slide_number_keys": "Play slides with number keys",
         "auto_shortcut_first_letter": "Auto shortcut to first letter in text",
+        "presentations": "Presentations",
+        "presentation_app": "Presentation program",
         "startup_projects_list": "Show the projects list on startup",
         "auto_output": "Activate output screen on startup",
         "hide_cursor_in_output": "Hide cursor in output",

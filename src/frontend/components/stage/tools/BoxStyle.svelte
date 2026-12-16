@@ -11,7 +11,7 @@
     import { getCustomMetadata } from "../../helpers/show"
     import { getStyles } from "../../helpers/style"
     import { updateStageShow } from "../stage"
-    import { slideTextSections } from "../values/text"
+    import { presentationSlideSections, slideTextSections } from "../values/text"
 
     // selection
     const highlights: Map<string, unknown> | undefined = typeof CSS !== "undefined" ? (CSS as any).highlights : undefined
@@ -105,7 +105,7 @@
 
     $: isSlideText = item?.type === "slide_text" // || activeItemId?.includes("slide_text")
     $: isTextItem = item?.type === "slide_text" || item?.type === "text"
-    $: stageSections = item ? clone(isSlideText ? slideTextSections : itemBoxes[item.type || ""]?.sections) || {} : {}
+    $: stageSections = item ? clone(isSlideText ? slideTextSections : item.type === "presentation_slide" ? presentationSlideSections : itemBoxes[item.type || ""]?.sections) || {} : {}
 
     $: if (item?.type === "text" && stageSections) {
         delete stageSections.chords

@@ -1,5 +1,8 @@
 <script lang="ts">
-    import { dictionary, fullColors, groups, labelsDisabled, language, special, timeFormat } from "../../../stores"
+    import { onMount } from "svelte"
+    import { Main } from "../../../../types/IPC/Main"
+    import { requestMain } from "../../../IPC/main"
+    import { dictionary, fullColors, groups, labelsDisabled, language, presentationApps, special, timeFormat } from "../../../stores"
     import { getLanguageList, setLanguage, translateText } from "../../../utils/language"
     import { isGroupHidden } from "../../../utils/profile"
     import { sortByName } from "../../helpers/array"
@@ -16,6 +19,12 @@
             return a
         })
     }
+
+    // external presentation program (PowerPoint, LibreOffice...) used to play presentation files
+    onMount(() => {
+        if ($presentationApps === null) requestMain(Main.SLIDESHOW_GET_APPS, undefined, (a) => presentationApps.set(a || []))
+    })
+    $: presentationAppOptions = ($presentationApps || []).map((id) => ({ value: id, label: id }))
 
     /////
 
@@ -58,3 +67,11 @@
 
 <!-- when disabled: no ./F2 to clear, F5 clears slide timer instead of next slide, no PageUp/PageDown/Home/End for slide navigation -->
 <!-- <Checkbox checked={$special.disablePresenterControllerKeys} on:change={(e) => updateSpecial(e.target.checked, "disablePresenterControllerKeys")} /> -->
+
+<!-- PRESENTATIONS -->
+
+{#if $presentationApps?.length}
+    <Title label="settings.presentations" icon="ppt" />
+
+    <MaterialDropdown label="settings.presentation_app" value={$special.presentationApp || "PowerPoint"} defaultValue="PowerPoint" options={presentationAppOptions} on:change={(e) => updateSpecial(e.detail, "presentationApp")} />
+{/if}

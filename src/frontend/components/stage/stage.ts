@@ -52,6 +52,9 @@ export function addStageItem(itemType: string, options: any = {}, textValue = ""
             const slideTextItems = existingItems.filter((i: any) => i.type === "slide_text")
             item.slideOffset = slideTextItems.length
             item.style += "font-size: 800px;"
+        } else if (itemType === "presentation_slide") {
+            // first one shows the current slide, the next one the next slide...
+            item.slideOffset = existingItems.filter((i: any) => i.type === "presentation_slide").length
         } else if (itemType === "chat") {
             item.chat = { name: "Stage" }
         }
@@ -92,7 +95,9 @@ export function getCustomStageLabel(itemId: string, item: StageItem, _updater: a
         const slideOffset = Number(item.slideOffset || 0)
         if (itemId === "slide_text" && slideOffset === 0) name = translateText("stage.current_slide_text") || name
         else if (itemId === "slide_text" && slideOffset === 1) name = translateText("stage.next_slide_text") || name + " +1"
-        else if ((itemId === "slide_text" || itemId === "slide_notes") && slideOffset) name += ` ${slideOffset > 0 ? "+" : ""}${slideOffset}`
+        else if (itemId === "presentation_slide" && slideOffset === 0) name = translateText("stage.current_presentation_slide") || name
+        else if (itemId === "presentation_slide" && slideOffset === 1) name = translateText("stage.next_presentation_slide") || name + " +1"
+        else if ((itemId === "slide_text" || itemId === "slide_notes" || itemId === "presentation_slide") && slideOffset) name += ` ${slideOffset > 0 ? "+" : ""}${slideOffset}`
 
         return name
     }

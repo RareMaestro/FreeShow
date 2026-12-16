@@ -41,6 +41,7 @@ import {
     overlayCategories,
     overlays,
     playerVideos,
+    presentationData,
     playingAudio,
     playingVideoState,
     projects,
@@ -286,6 +287,14 @@ export function storeSubscriber() {
         send(STAGE, ["OUT_SLIDE_CACHE"], a)
     })
 
+    // used by stage output (presentation slide items)
+    presentationData.subscribe(async (data) => {
+        if (await hasNewerUpdate("LISTENER_PRESENTATION", 50)) return
+
+        // wrapped: the main process only delivers data with an "id" to the output of that id
+        send(OUTPUT, ["PRESENTATION_DATA"], { state: data })
+    })
+
     customMetadata.subscribe((data) => {
         send(OUTPUT, ["CUSTOM_METADATA"], data)
     })
@@ -518,6 +527,8 @@ export function sendInitialOutputData() {
 
         send(OUTPUT, [KEY], storeData)
     })
+
+    send(OUTPUT, ["PRESENTATION_DATA"], { state: get(presentationData) })
 
     setTimeout(() => {
         send(OUTPUT, ["OUTPUTS"], get(outputs))

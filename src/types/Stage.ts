@@ -75,4 +75,5 @@ export interface StageItem {
     clock?: any // clock options
     currentOutput?: { source?: string; showLabel?: boolean }
     chat?: { name?: string }
+    presentation?: { liveVideo?: boolean; showNumber?: boolean } // external presentation slide (PowerPoint, LibreOffice)
 }

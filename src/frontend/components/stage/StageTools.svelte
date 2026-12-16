@@ -37,7 +37,7 @@
     $: type = item?.type || "text"
     $: if (type === "slide_text" || type === "slide_notes") type = "text"
     $: tabs.text.name = "items." + type
-    $: tabs.text.icon = itemBoxes[type]?.icon || "text"
+    $: tabs.text.icon = type === "presentation_slide" ? "ppt" : itemBoxes[type]?.icon || "text"
 
     $: if (item !== undefined) updateTabs()
     function updateTabs() {
