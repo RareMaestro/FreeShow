@@ -7,12 +7,14 @@
     import { translateText } from "../../../utils/language"
     import Icon from "../../helpers/Icon.svelte"
     import { getFileName, removeExtension } from "../../helpers/media"
-    import { getActiveOutputs, getOutputContent, setOutput } from "../../helpers/output"
+    import type { PresentationLiveState } from "../../../../types/Presentation"
+    import { getActiveOutputs, getAllActiveOutputIds, getOutputContent, setOutput } from "../../helpers/output"
     import T from "../../helpers/T.svelte"
     import Button from "../../inputs/Button.svelte"
     import Dropdown from "../../inputs/Dropdown.svelte"
     import { clearBackground, clearSlide } from "../../output/clear"
     import Center from "../../system/Center.svelte"
+    import PresentationLive from "./PresentationLive.svelte"
     import ScreenCapture from "./ScreenCapture.svelte"
 
     export let show: ShowRef
@@ -31,8 +33,9 @@
         reset()
         opening = true
 
-        sendMain(Main.START_SLIDESHOW, { path: show.id, program: $special.presentationApp || "PowerPoint" })
+        // clear first: clearing a presentation output sends "stop", which must reach the main process before "start"
         clearSlide()
+        sendMain(Main.START_SLIDESHOW, { path: show.id, program: $special.presentationApp || "PowerPoint" })
 
         setTimeout(() => (opening ? (retry = true) : ""), 8000)
     }
@@ -49,6 +52,24 @@
 
     $: outSlide = getOutputContent("", $outputs)
 
+    // new provider (PowerPoint on Windows): the main process reports the slideshow window, no title matching needed
+    $: live = $presentationData?.id === show.id ? ($presentationData.live as PresentationLiveState | undefined) : undefined
+    $: if (live?.windowId && outSlide?.id === show.id) setOutputWindow(live.windowId)
+    function setOutputWindow(windowId: string) {
+        if ($outLocked) return
+        const outputIds = getAllActiveOutputIds()
+        if (outputIds.every((id) => $outputs[id]?.out?.slide?.screen?.id === windowId)) return
+
+        outputs.update((a) => {
+            outputIds.forEach((id) => {
+                const slide = a[id]?.out?.slide
+                if (slide?.type !== "ppt" || slide.id !== show.id) return
+                slide.screen = { id: windowId, name: show.name || getFileName(show.id) }
+            })
+            return a
+        })
+    }
+
     $: if (opening && $presentationData?.id === show.id) start()
     function start() {
         let name = show.name || removeExtension(getFileName(show.id))
@@ -63,6 +84,12 @@
     }
 
     onDestroy(() => {
+        // new provider: keep the presentation running while it is on the output (e.g. when selecting the next item in the project)
+        if (live) {
+            if (outSlide?.id !== show.id) sendMain(Main.PRESENTATION_CONTROL, { action: "stop" })
+            return
+        }
+
         if ($activeShow?.type !== "ppt") sendMain(Main.PRESENTATION_CONTROL, { action: "stop" })
     })
 
@@ -89,6 +116,13 @@
         <br />
         <T id="presentation_control.unsupported_tip" />
     </Center>
+{:else if live?.status === "error"}
+    <Center>
+        <p>PowerPoint: {live.error || ""}</p>
+        <Button on:click={restartPresentation} style="margin-top: 8px;"><T id="presentation_control.try_again" /></Button>
+    </Center>
+{:else if outSlide?.id === show.id && live}
+    <PresentationLive {live} titles={$presentationData.info?.titles || []} notes={$presentationData.info?.notes || []} />
 {:else if outSlide?.id === show.id}
     <div class="fill">
         <ScreenCapture path={show.id} />

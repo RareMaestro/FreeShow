@@ -5,6 +5,7 @@ import { ToMain } from "../../../types/IPC/ToMain"
 import { sendToMain } from "../../IPC/main"
 import { OutputHelper } from "../OutputHelper"
 import { OutputValues } from "../helpers/OutputValues"
+import { controlPowerPoint, isPowerPointActive, startPowerPoint } from "./powerpointWindows"
 
 // from "slideshow" - "connector.js"
 const connectors = {
@@ -17,9 +18,19 @@ export function getPresentationApplications() {
     return list
 }
 
+// Windows + PowerPoint uses the COM host (powerpointWindows.ts); other platforms/apps keep the "slideshow" package
+function useWindowsPowerPoint(program = "PowerPoint") {
+    return os.platform() === "win32" && program.toLowerCase().replaceAll(" ", "") === "powerpoint"
+}
+
 let alwaysOnTopDisabled: string[] = []
 let starting = false
-export async function startSlideshow(data: { path: string; program: string }) {
+export async function startSlideshow(data: { path: string; program: string; slide?: number }) {
+    if (useWindowsPowerPoint(data.program)) {
+        await startPowerPoint(data.path, data.slide)
+        return
+    }
+
     if (closing || starting) return
     starting = true
 
@@ -204,7 +215,12 @@ const presentationActions = {
     stop: () => stopSlideshow()
 }
 
-export async function presentationControl(data: { action: string }) {
+export async function presentationControl(data: { action: string; index?: number }) {
+    if (isPowerPointActive()) {
+        await controlPowerPoint(data.action, data.index)
+        return
+    }
+
     if (!currentSlideshow) return
 
     try {
