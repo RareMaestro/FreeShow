@@ -1226,7 +1226,8 @@
         "slide_text": "Slide text",
         "slide_notes": "Slide notes",
         "current_output": "Output window",
-        "presentation_slide": "Presentation slide"
+        "presentation_slide": "Presentation slide",
+        "presentation_slides": "Presentation slides"
     },
     "borders": {
         "solid": "Solid",
@@ -1359,6 +1360,10 @@
         "next_slide": "Next slide",
         "current_presentation_slide": "Current presentation slide",
         "next_presentation_slide": "Next presentation slide",
+        "presentation_slide_after_next": "Presentation slide after next",
+        "previous_presentation_slide": "Previous presentation slide",
+        "slide_after_next": "Slide after next",
+        "previous_slide": "Previous slide",
         "presentation_live_video": "Live video of the current slide",
         "presentation_show_number": "Show slide number",
         "output": "Output",

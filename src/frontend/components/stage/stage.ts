@@ -28,6 +28,12 @@ export function addStageItem(itemType: string, options: any = {}, textValue = ""
     const stageId = get(activeStage).id || ""
     if (!stageId) return
 
+    // "presentation_slide:1" = presentation slide item with slide offset 1 (next slide)
+    if (itemType.startsWith("presentation_slide:")) {
+        options = { ...options, slideOffset: Number(itemType.slice("presentation_slide:".length)) || 0 }
+        itemType = "presentation_slide"
+    }
+
     let itemId = uid(5)
     stageShows.update((a) => {
         if (!a[stageId]?.items) return a
@@ -52,8 +58,8 @@ export function addStageItem(itemType: string, options: any = {}, textValue = ""
             const slideTextItems = existingItems.filter((i: any) => i.type === "slide_text")
             item.slideOffset = slideTextItems.length
             item.style += "font-size: 800px;"
-        } else if (itemType === "presentation_slide") {
-            // first one shows the current slide, the next one the next slide...
+        } else if (itemType === "presentation_slide" && options.slideOffset === undefined) {
+            // no view chosen: the first one shows the current slide, the next one the next slide...
             item.slideOffset = existingItems.filter((i: any) => i.type === "presentation_slide").length
         } else if (itemType === "chat") {
             item.chat = { name: "Stage" }
@@ -97,6 +103,8 @@ export function getCustomStageLabel(itemId: string, item: StageItem, _updater: a
         else if (itemId === "slide_text" && slideOffset === 1) name = translateText("stage.next_slide_text") || name + " +1"
         else if (itemId === "presentation_slide" && slideOffset === 0) name = translateText("stage.current_presentation_slide") || name
         else if (itemId === "presentation_slide" && slideOffset === 1) name = translateText("stage.next_presentation_slide") || name + " +1"
+        else if (itemId === "presentation_slide" && slideOffset === 2) name = translateText("stage.presentation_slide_after_next") || name + " +2"
+        else if (itemId === "presentation_slide" && slideOffset === -1) name = translateText("stage.previous_presentation_slide") || name + " -1"
         else if ((itemId === "slide_text" || itemId === "slide_notes" || itemId === "presentation_slide") && slideOffset) name += ` ${slideOffset > 0 ? "+" : ""}${slideOffset}`
 
         return name

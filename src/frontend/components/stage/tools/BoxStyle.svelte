@@ -184,6 +184,10 @@
         setBoxInputValue(stageSections, "default", "lineCount", "hidden", Number(item.slideOffset || 0) === 0)
         setBoxInputValue(stageSections, "default", "invertItems", "hidden", Number(item.itemNumber || 0) !== 0)
     }
+    // the live video only exists for the current slide
+    $: if (item?.type === "presentation_slide") {
+        setBoxInputValue(stageSections, "default", "presentation.liveVideo", "hidden", Number(item.slideOffset || 0) !== 0)
+    }
 
     $: if (item?.type === "slide_tracker" || activeItemId?.includes("tracker")) {
         setBoxInputValue(stageSections, "default", "tracker.accent", "value", item?.tracker?.accent || $themes[$theme]?.colors?.secondary || "#F0008C")

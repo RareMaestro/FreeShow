@@ -1,7 +1,7 @@
 import type { ItemType } from "../../../../types/Show"
 
 export interface AddItem {
-    id: ItemType | "slide_text" | "presentation_slide" | "more" | "dynamic_values"
+    id: ItemType | "slide_text" | "slide_notes" | "presentation_slide" | `presentation_slide:${number}` | "more" | "dynamic_values"
     icon: string
     label: string
     title?: string
@@ -86,7 +86,19 @@ export const stageItems: AddItemGroup[] = [
     {
         items: [
             { id: "current_output", icon: "screen", label: "items.current_output" },
-            { id: "presentation_slide", icon: "ppt", label: "items.presentation_slide" }
+            {
+                id: "presentation_slide",
+                icon: "arrow_back_modern",
+                label: "items.presentation_slides",
+                // the number is the slide offset: 0 = current slide (live), 1 = next slide...
+                children: [
+                    { id: "presentation_slide:0", icon: "ppt", label: "stage.current_slide", title: "stage.current_presentation_slide" },
+                    { id: "presentation_slide:1", icon: "ppt", label: "stage.next_slide", title: "stage.next_presentation_slide" },
+                    { id: "presentation_slide:2", icon: "ppt", label: "stage.slide_after_next", title: "stage.presentation_slide_after_next" },
+                    { id: "presentation_slide:-1", icon: "ppt", label: "stage.previous_slide", title: "stage.previous_presentation_slide" },
+                    { id: "slide_notes", icon: "notes", label: "items.slide_notes" }
+                ]
+            }
         ]
     },
     {
