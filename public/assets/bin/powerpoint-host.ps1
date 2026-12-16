@@ -42,6 +42,9 @@ public static class FsWin {
         return list.ToArray();
     }
     public static uint Pid(long hwnd) { uint pid; GetWindowThreadProcessId(new IntPtr(hwnd), out pid); return pid; }
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
+    // tell a window it is the active one (WM_ACTIVATE, WA_ACTIVE) without taking focus from the window that has it
+    public static void MarkActive(long hwnd) { IntPtr r; SendMessageTimeout(new IntPtr(hwnd), 0x0006, new IntPtr(1), IntPtr.Zero, 0x0002, 500, out r); }
 }
 "@
 
@@ -132,7 +135,10 @@ function Read-State {
     $st = [int]$v.State
     # ppSlideShowRunning=1, Paused=2, BlackScreen=3, WhiteScreen=4, Done=5
     if ($st -eq 2) {
-        # PowerPoint pauses the show when its window loses focus to FreeShow; animations then stall. Keep it running.
+        # PowerPoint pauses the show when its window is not the active one (FreeShow has the focus), and pauses it again
+        # at once after State = 1: video and animations then only move when we poll. Telling the show window it is
+        # active (no focus change) keeps it running.
+        try { $hwnd = Find-ShowWindow; if ($hwnd) { [FsWin]::MarkActive([long]$hwnd) } } catch { }
         try { $v.State = 1; $st = 1 } catch { }
     }
     $s.state = switch ($st) { 1 { 'running' } 3 { 'black' } 4 { 'white' } 5 { 'ended' } default { 'running' } }

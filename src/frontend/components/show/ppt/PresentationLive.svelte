@@ -61,7 +61,7 @@
 
     <div class="main">
         <div class="current">
-            <p class="label">{translateText("presentation_control.current")}: {position} / {live.slides}{live.transitioning ? " â€¦" : ""}</p>
+            <p class="label">{translateText("presentation_control.current")}: {position} / {live.slides}{live.transitioning ? " …" : ""}</p>
             <div class="frame" style="aspect-ratio: {aspect};">
                 {#if live.windowId}
                     <Window id={live.windowId} class="media" style="width: 100%;height: 100%;pointer-events: none;position: absolute;object-fit: contain;" />
@@ -85,9 +85,6 @@
                     <Center faded>{nextSlide}</Center>
                 {/if}
             </div>
-            {#if moreClicks && !ended}
-                <p class="click">{translateText("presentation_control.next_animation", null, [String(live.clickIndex + 1), String(live.clickCount)])}</p>
-            {/if}
 
             <div class="buttons">
                 <Button on:click={() => control("previous")} title={translateText("media.previous")} dark center>
@@ -103,6 +100,10 @@
                     <Icon id="stop" size={1.2} white />
                 </Button>
             </div>
+
+            {#if moreClicks && !ended}
+                <p class="click">{translateText("presentation_control.next_animation", null, [String(live.clickIndex + 1), String(live.clickCount)])}</p>
+            {/if}
 
             {#if titles[position - 1] || notes[position - 1]}
                 <div class="notes">
