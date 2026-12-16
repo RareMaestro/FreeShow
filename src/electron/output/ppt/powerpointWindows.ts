@@ -8,6 +8,7 @@ import { ToMain } from "../../../types/IPC/ToMain"
 import type { PresentationLiveState } from "../../../types/Presentation"
 import { getThumbnailFolderPath } from "../../data/thumbnails"
 import { sendToMain } from "../../IPC/main"
+import { getStore } from "../../data/store"
 import { OutputHelper } from "../OutputHelper"
 import type { PowerPointInfo, PowerPointState } from "./PowerPointHost"
 import { PowerPointHost } from "./PowerPointHost"
@@ -19,6 +20,9 @@ let currentPath = ""
 let session = 0
 let info: PowerPointInfo | null = null
 let live: PresentationLiveState = emptyState()
+// busy = requests time out (hostBusy) or PowerPoint rejects calls because a dialog is open (blocked)
+let hostBusy = false
+let blocked = false
 
 function emptyState(): PresentationLiveState {
     return { provider: "powerpoint", status: "closed", position: 0, slides: 0, clickIndex: 0, clickCount: 0, transitioning: false, windowId: null, thumbnails: [], hidden: [], aspectRatio: 16 / 9, busy: false }
@@ -37,14 +41,19 @@ function getHost() {
             update({ thumbnails })
         }
     })
-    host.onBusy((busy) => update({ busy }))
+    host.onBusy((busy) => {
+        hostBusy = busy
+        update({ busy: hostBusy || blocked })
+    })
     return host
 }
 
 function applyState(state: PowerPointState) {
     if (!state) return
+    blocked = !!state.blocked
     const windowId = state.hwnd ? `window:${state.hwnd}:0` : null
     update({
+        busy: hostBusy || blocked,
         status: state.state,
         position: state.position || live.position,
         slides: state.slides || live.slides,
@@ -143,6 +152,10 @@ export async function controlPowerPoint(action: string, index?: number) {
         applyState(state)
     } catch (err) {
         console.warn("PowerPoint control:", (err as Error).message)
+        if ((err as Error).message.includes("not responding")) {
+            blocked = true
+            update({ busy: true })
+        }
     }
 }
 
@@ -159,9 +172,11 @@ export function stopPowerPointHost() {
 // PowerPoint's slideshow window takes the focus (and covers output windows) when it starts
 function refocusFreeShow() {
     setTimeout(() => {
-        OutputHelper.getAllOutputs().forEach((output) => {
-            if (output.window && !output.window.isDestroyed() && output.window.isVisible()) output.window.moveTop()
-        })
+        // stage displays first, so an audience output sharing their screen ends up on top
+        const outputs = OutputHelper.getAllOutputs().filter((output) => output.window && !output.window.isDestroyed() && output.window.isVisible())
+        const outputSettings = (getStore("SETTINGS") as { outputs?: { [id: string]: { stageOutput?: string } } }).outputs || {}
+        const isStage = (id: string) => !!outputSettings[id]?.stageOutput
+        outputs.sort((a, b) => Number(isStage(b.id)) - Number(isStage(a.id))).forEach((output) => output.window.moveTop())
 
         const main = getMainWindow()
         if (!main) return

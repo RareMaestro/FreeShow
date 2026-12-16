@@ -95,9 +95,29 @@ function Find-ShowWindow {
     return $wins[0].Split('|', 2)[0]
 }
 
+function Test-Blocked {
+    # While PowerPoint shows a modal dialog it rejects COM calls (RPC_E_CALL_REJECTED / RETRYLATER).
+    # PowerShell's COM adapter turns a rejected property read into $null WITHOUT an error, so ask through InvokeMember, which does throw.
+    if (-not $script:app) { return $false }
+    try {
+        [void][System.__ComObject].InvokeMember('Version', [Reflection.BindingFlags]::GetProperty, $null, $script:app, $null)
+        return $false
+    } catch {
+        $e = $_.Exception
+        if ($e.InnerException) { $e = $e.InnerException }
+        return ($e.HResult -eq -2147418111 -or $e.HResult -eq -2147417846) # 0x80010001, 0x8001010A
+    }
+}
+
 function Read-State {
-    $s = [ordered]@{ state = 'closed'; position = 0; slides = 0; clickIndex = 0; clickCount = 0; transitioning = $false; hwnd = $null; name = '' }
+    $s = [ordered]@{ state = 'closed'; position = 0; slides = 0; clickIndex = 0; clickCount = 0; transitioning = $false; hwnd = $null; name = ''; blocked = $false }
     if (-not $script:pres) { return $s }
+    if (Test-Blocked) {
+        # keep reporting the last known state, flagged, instead of the empty values the rejected calls would give
+        if ($script:lastGood) { $s = [ordered]@{}; foreach ($k in $script:lastGood.Keys) { $s[$k] = $script:lastGood[$k] } }
+        $s.blocked = $true
+        return $s
+    }
     try {
         $s.slides = [int]$script:pres.Slides.Count
         $s.name = [string]$script:pres.Name
@@ -128,6 +148,7 @@ function Read-State {
     $s.position = $pos
     try { $s.clickIndex = [int]$v.GetClickIndex(); $s.clickCount = [int]$v.GetClickCount() } catch { }
     $s.hwnd = Find-ShowWindow
+    $script:lastGood = $s
     return $s
 }
 
@@ -188,7 +209,9 @@ function Invoke-Command($req) {
             $a = Get-App
             $script:pres = $null
             foreach ($p in $a.Presentations) { if ($p.FullName -ieq $path) { $script:pres = $p; break } }
+            # a presentation without any window can only be one an earlier host opened (FreeShow closed without stopping): ours to close
             $script:openedByUs = $false
+            if ($script:pres) { try { $script:openedByUs = ([int]$script:pres.Windows.Count -eq 0) } catch { } }
             if (-not $script:pres) {
                 $readOnly = if ($req.readOnly -eq $false) { 0 } else { -1 }
                 # Open(FileName, ReadOnly, Untitled, WithWindow): no editing window, so PowerPoint does not cover FreeShow
@@ -201,19 +224,32 @@ function Invoke-Command($req) {
         }
         'start' {
             if (-not $script:pres) { throw 'no presentation open' }
+            $from = [math]::Max(1, [int]$req.slide)
             $existing = Get-Show
-            if ($existing) { try { $existing.View.Exit() } catch { } }
-            $set = $script:pres.SlideShowSettings
-            try { $set.ShowPresenterView = 0 } catch { }
-            try { $set.RangeType = 1 } catch { } # ppShowAll
-            [void]$set.Run()
-            $from = [int]$req.slide
-            if ($from -gt 1) { try { $script:pres.SlideShowWindow.View.GotoSlide($from) } catch { } }
+            if ($existing) {
+                # A show of this presentation is still running (e.g. FreeShow was closed without stopping it).
+                # Reuse it: exiting it would make PowerPoint close a windowless presentation right away.
+                $v = $existing.View
+                $v.GotoSlide($from)
+                if ([int]$v.State -ne 1) { try { $v.State = 1 } catch { } }
+            } else {
+                # only change settings that differ, and keep an unchanged presentation marked as saved
+                # (a deck the user has open for editing must not ask to save because FreeShow presented it)
+                $wasSaved = $false
+                try { $wasSaved = ([int]$script:pres.Saved -ne 0) } catch { }
+                $set = $script:pres.SlideShowSettings
+                try { if ([int]$set.ShowPresenterView -ne 0) { $set.ShowPresenterView = 0 } } catch { }
+                try { if ([int]$set.RangeType -ne 1) { $set.RangeType = 1 } } catch { } # ppShowAll
+                [void]$set.Run()
+                if ($wasSaved) { try { $script:pres.Saved = -1 } catch { } }
+                if ($from -gt 1) { try { $script:pres.SlideShowWindow.View.GotoSlide($from) } catch { } }
+            }
             $hwnd = $null
             for ($n = 0; $n -lt 40 -and -not $hwnd; $n++) { Start-Sleep -Milliseconds 100; $hwnd = Find-ShowWindow }
             return Read-State
         }
         { $_ -in 'next', 'previous', 'first', 'last', 'goto', 'blank', 'unblank', 'stop' } {
+            if (Test-Blocked) { throw 'PowerPoint is not responding (a dialog may be open in PowerPoint)' }
             $show = Get-Show
             if (-not $show) { throw 'no running slideshow' }
             $v = $show.View
@@ -258,6 +294,7 @@ function Invoke-Command($req) {
             [GC]::Collect()
             [GC]::WaitForPendingFinalizers()
             $script:lastState = ''
+            $script:lastGood = $null
             return Push-State
         }
         'state' { return Read-State }
@@ -288,8 +325,9 @@ while ($true) {
     if (-not $readTask.Wait(150)) {
         # idle: push state changes and export thumbnails in the background
         if ($script:pres) {
-            try { [void](Push-State) } catch { }
-            if ($script:thumbQueue.Count -gt 0) { Export-NextThumbnail }
+            $s = $null
+            try { $s = Push-State } catch { }
+            if ($s -and -not $s.blocked -and $script:thumbQueue.Count -gt 0) { Export-NextThumbnail }
         }
         continue
     }

@@ -17,6 +17,8 @@ export interface PowerPointState {
     transitioning: boolean
     hwnd: string | null
     name: string
+    // PowerPoint rejects calls (a dialog is open); the other values are the last known ones
+    blocked?: boolean
 }
 
 export interface PowerPointInfo {
