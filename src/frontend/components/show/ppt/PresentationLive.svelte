@@ -1,5 +1,5 @@
 <script lang="ts">
-    // Presenter view for an external presentation program (PowerPoint on Windows):
+    // Presenter view for an external presentation program (PowerPoint on Windows, LibreOffice):
     // live capture of the slideshow window, next slide preview, controls, and a slide strip to jump to any slide.
     import { afterUpdate } from "svelte"
     import { Main } from "../../../../types/IPC/Main"

@@ -1,6 +1,8 @@
-// Windows: controls PowerPoint through COM via one long-running PowerShell process (public/assets/bin/powerpoint-host.ps1).
-// Replaces the per-command cscript connector of the "slideshow" package for PowerPoint on Windows:
-// commands take ~50 ms, the state is pushed on change (no 5 s polling), and slide images are exported for previews.
+// One long-running helper process that controls an external presentation program, JSON lines over stdin/stdout.
+// Hosts: public/assets/bin/powerpoint-host.ps1 (PowerPoint through COM, Windows) and
+// public/assets/bin/libreoffice-host.py (LibreOffice Impress through UNO, run by LibreOffice's own Python).
+// Compared to the per-command connectors of the "slideshow" package: commands take ~50 ms, the state is pushed
+// on change (no 5 s polling), and slide images are exported for "next slide" previews.
 
 import type { ChildProcessWithoutNullStreams } from "child_process"
 import { spawn } from "child_process"
@@ -8,7 +10,7 @@ import { app } from "electron"
 import path from "path"
 import readline from "readline"
 
-export interface PowerPointState {
+export interface HostState {
     state: "closed" | "editing" | "running" | "black" | "white" | "ended"
     position: number
     slides: number
@@ -17,11 +19,11 @@ export interface PowerPointState {
     transitioning: boolean
     hwnd: string | null
     name: string
-    // PowerPoint rejects calls (a dialog is open); the other values are the last known ones
+    // the program rejects calls (a dialog is open); the other values are the last known ones
     blocked?: boolean
 }
 
-export interface PowerPointInfo {
+export interface HostPresentationInfo {
     titles: string[]
     notes: string[]
     hidden: boolean[]
@@ -29,22 +31,44 @@ export interface PowerPointInfo {
     height: number
 }
 
-type HostEvent = { event: "ready"; data: { pid: number } } | { event: "state"; data: PowerPointState } | { event: "thumbnail"; data: { index: number; path: string | null; error?: string } }
+type HostEvent = { event: "ready"; data: { pid: number } } | { event: "state"; data: HostState } | { event: "thumbnail"; data: { index: number; path: string | null; error?: string } }
 type Listener = (event: HostEvent) => void
 
-const REQUEST_TIMEOUT = 6000 // a modal dialog in PowerPoint blocks every COM call
-const DEAD_TIMEOUT = 45000 // give up on the host process after this
+interface Timeouts {
+    /** show the "not responding" warning after this */
+    slow: number
+    /** give up on the host process after this */
+    dead: number
+}
 
-export class PowerPointHost {
+export interface HostConfig {
+    /** program name for messages */
+    name: string
+    command: () => { file: string; args: string[]; env?: NodeJS.ProcessEnv }
+    timeouts: Timeouts
+    /** commands that take longer (LibreOffice starts slowly) */
+    commandTimeouts?: { [cmd: string]: Timeouts }
+    /** time the host gets to close the program when FreeShow stops it */
+    quitTimeout: number
+}
+
+export function hostScriptPath(fileName: string) {
+    return path.join(app.getAppPath(), "public", "assets", "bin", fileName).replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`)
+}
+
+export class PresentationHost {
     private child: ChildProcessWithoutNullStreams | null = null
     private nextId = 1
     private pending = new Map<number, { resolve: (value: any) => void; reject: (err: Error) => void; slow: NodeJS.Timeout; dead: NodeJS.Timeout }>()
+    private slowRequests = new Set<number>()
     private listeners: Listener[] = []
     private busyListeners: ((busy: boolean) => void)[] = []
     private busy = false
 
-    static scriptPath() {
-        return path.join(app.getAppPath(), "public", "assets", "bin", "powerpoint-host.ps1").replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`)
+    constructor(private config: HostConfig) {}
+
+    get name() {
+        return this.config.name
     }
 
     get running() {
@@ -55,24 +79,26 @@ export class PowerPointHost {
         this.listeners.push(listener)
     }
 
-    /** true while PowerPoint does not answer (usually a dialog is open in PowerPoint) */
+    /** true while the program does not answer (usually a dialog is open in it) */
     onBusy(listener: (busy: boolean) => void) {
         this.busyListeners.push(listener)
     }
 
     start() {
         if (this.running) return
-        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", PowerPointHost.scriptPath()], { windowsHide: true })
+        const { file, args, env } = this.config.command()
+        const child = spawn(file, args, { windowsHide: true, env: env ? { ...process.env, ...env } : process.env })
         this.child = child
 
         readline.createInterface({ input: child.stdout }).on("line", (line) => this.receive(line))
-        child.stderr.on("data", (data) => console.warn("PowerPoint host:", data.toString().trim()))
+        child.stderr.on("data", (data) => console.warn(`${this.name} host:`, data.toString().trim()))
         child.on("exit", (code) => {
             if (this.child === child) this.child = null
-            this.rejectAll(new Error(`PowerPoint host exited (${code})`))
+            this.rejectAll(new Error(`${this.name} host exited (${code})`))
         })
         child.on("error", (err) => {
-            console.error("PowerPoint host could not start:", err)
+            console.error(`${this.name} host could not start:`, err)
+            if (this.child === child) this.child = null
             this.rejectAll(err)
         })
     }
@@ -80,17 +106,22 @@ export class PowerPointHost {
     request<T = any>(cmd: string, args: { [key: string]: any } = {}): Promise<T> {
         this.start()
         const child = this.child
-        if (!child) return Promise.reject(new Error("PowerPoint host is not running"))
+        if (!child) return Promise.reject(new Error(`${this.name} host is not running`))
 
+        const timeouts = this.config.commandTimeouts?.[cmd] || this.config.timeouts
         const id = this.nextId++
         return new Promise<T>((resolve, reject) => {
-            const slow = setTimeout(() => this.setBusy(true), REQUEST_TIMEOUT)
+            const slow = setTimeout(() => {
+                this.slowRequests.add(id)
+                this.setBusy(true)
+            }, timeouts.slow)
             const dead = setTimeout(() => {
-                // the host is stuck in a COM call: restart it
+                // the host is stuck in a call to the program: restart it
                 this.pending.delete(id)
-                reject(new Error("PowerPoint did not respond"))
+                this.slowRequests.delete(id)
+                reject(new Error(`${this.name} did not respond`))
                 this.stop()
-            }, DEAD_TIMEOUT)
+            }, timeouts.dead)
             this.pending.set(id, { resolve, reject, slow, dead })
             child.stdin.write(JSON.stringify({ id, cmd, ...args }) + "\n")
         })
@@ -107,8 +138,8 @@ export class PowerPointHost {
         }
         setTimeout(() => {
             if (child.exitCode === null) child.kill()
-        }, 1500)
-        this.rejectAll(new Error("PowerPoint host stopped"))
+        }, this.config.quitTimeout)
+        this.rejectAll(new Error(`${this.name} host stopped`))
     }
 
     private receive(line: string) {
@@ -127,12 +158,13 @@ export class PowerPointHost {
         const request = this.pending.get(msg.id)
         if (!request) return
         this.pending.delete(msg.id)
+        this.slowRequests.delete(msg.id)
         clearTimeout(request.slow)
         clearTimeout(request.dead)
-        if (!this.pending.size) this.setBusy(false)
+        if (!this.slowRequests.size) this.setBusy(false)
 
         if (msg.ok) request.resolve(msg.result)
-        else request.reject(new Error(msg.error || "PowerPoint error"))
+        else request.reject(new Error(msg.error || `${this.name} error`))
     }
 
     private setBusy(busy: boolean) {
@@ -148,6 +180,7 @@ export class PowerPointHost {
             request.reject(err)
         })
         this.pending.clear()
+        this.slowRequests.clear()
         this.setBusy(false)
     }
 }

@@ -1,38 +1,82 @@
-// PowerPoint on Windows: live control + slideshow window capture id + slide images for "next slide" previews
+// External presentation programs with live control: PowerPoint (Windows, COM) and LibreOffice Impress (UNO).
+// Keeps the live state (position, slideshow window capture id, slide images for "next slide" previews)
+// and sends it to the frontend. One presentation runs at a time.
 
+import { app } from "electron"
 import crypto from "crypto"
 import fs from "fs"
 import path from "path"
 import { getMainWindow } from "../.."
 import { ToMain } from "../../../types/IPC/ToMain"
-import type { PresentationLiveState } from "../../../types/Presentation"
+import type { PresentationLiveState, PresentationProvider } from "../../../types/Presentation"
+import { getStore } from "../../data/store"
 import { getThumbnailFolderPath } from "../../data/thumbnails"
 import { sendToMain } from "../../IPC/main"
-import { getStore } from "../../data/store"
 import { OutputHelper } from "../OutputHelper"
-import type { PowerPointInfo, PowerPointState } from "./PowerPointHost"
-import { PowerPointHost } from "./PowerPointHost"
+import { getSofficePath } from "./pptToPdf"
+import type { HostConfig, HostPresentationInfo, HostState } from "./PresentationHost"
+import { hostScriptPath, PresentationHost } from "./PresentationHost"
 
 const THUMBNAIL_WIDTH = 960
 
-let host: PowerPointHost | null = null
+const providers: { [key in PresentationProvider]: () => HostConfig } = {
+    powerpoint: () => ({
+        name: "PowerPoint",
+        command: () => ({ file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", hostScriptPath("powerpoint-host.ps1")] }),
+        // a modal dialog in PowerPoint blocks every COM call
+        timeouts: { slow: 6000, dead: 45000 },
+        quitTimeout: 1500
+    }),
+    libreoffice: () => ({
+        name: "LibreOffice",
+        command: () => ({
+            file: getLibreOfficePython(),
+            args: [hostScriptPath("libreoffice-host.py"), "--soffice", getSofficePath(), "--profile", path.join(app.getPath("userData"), "libreoffice")],
+            env: { PYTHONIOENCODING: "utf-8", PYTHONDONTWRITEBYTECODE: "1" }
+        }),
+        timeouts: { slow: 6000, dead: 45000 },
+        // LibreOffice takes ~6 s to start, up to ~100 s the first time (new profile)
+        commandTimeouts: { open: { slow: 240000, dead: 300000 }, start: { slow: 20000, dead: 60000 }, close: { slow: 20000, dead: 60000 } },
+        quitTimeout: 20000
+    })
+}
+
+// the "uno" module comes with LibreOffice's own Python (Windows, macOS); Linux packages it for the system Python
+function getLibreOfficePython() {
+    if (process.platform === "win32") return path.join(path.dirname(getSofficePath()), "python.exe")
+    if (process.platform === "darwin") return "/Applications/LibreOffice.app/Contents/Resources/python"
+    return "python3"
+}
+
+export function isLibreOfficeLiveAvailable() {
+    // the slideshow window is captured by its window handle, which is Windows only for now
+    if (process.platform !== "win32") return false
+    const python = getLibreOfficePython()
+    return fs.existsSync(getSofficePath()) && fs.existsSync(python)
+}
+
+const hosts: { [key in PresentationProvider]?: PresentationHost } = {}
+let provider: PresentationProvider = "powerpoint"
 let currentPath = ""
 let session = 0
-let info: PowerPointInfo | null = null
+let info: HostPresentationInfo | null = null
 let live: PresentationLiveState = emptyState()
-// busy = requests time out (hostBusy) or PowerPoint rejects calls because a dialog is open (blocked)
+// busy = requests time out (hostBusy) or the program rejects calls because a dialog is open (blocked)
 let hostBusy = false
 let blocked = false
 
 function emptyState(): PresentationLiveState {
-    return { provider: "powerpoint", status: "closed", position: 0, slides: 0, clickIndex: 0, clickCount: 0, transitioning: false, windowId: null, thumbnails: [], hidden: [], aspectRatio: 16 / 9, busy: false }
+    return { provider, status: "closed", position: 0, slides: 0, clickIndex: 0, clickCount: 0, transitioning: false, windowId: null, thumbnails: [], hidden: [], aspectRatio: 16 / 9, busy: false }
 }
 
-function getHost() {
-    if (host) return host
+function getHost(id: PresentationProvider) {
+    const existing = hosts[id]
+    if (existing) return existing
 
-    host = new PowerPointHost()
+    const host = new PresentationHost(providers[id]())
+    // events of a host that is not the current provider (still closing its presentation) are ignored
     host.onEvent((msg) => {
+        if (id !== provider) return
         if (msg.event === "state") applyState(msg.data)
         else if (msg.event === "thumbnail") {
             if (!msg.data.path) return
@@ -42,13 +86,15 @@ function getHost() {
         }
     })
     host.onBusy((busy) => {
+        if (id !== provider) return
         hostBusy = busy
         update({ busy: hostBusy || blocked })
     })
+    hosts[id] = host
     return host
 }
 
-function applyState(state: PowerPointState) {
+function applyState(state: HostState) {
     if (!state) return
     blocked = !!state.blocked
     const windowId = state.hwnd ? `window:${state.hwnd}:0` : null
@@ -89,7 +135,7 @@ function thumbnailFolder(filePath: string) {
     }
     const hash = crypto
         .createHash("sha1")
-        .update(filePath + stamp)
+        .update(provider + filePath + stamp)
         .digest("hex")
         .slice(0, 16)
     return path.join(getThumbnailFolderPath(), "presentations", hash)
@@ -105,35 +151,42 @@ function cachedThumbnails(folder: string, slides: number) {
     return list
 }
 
-export async function startPowerPoint(filePath: string, slide = 1) {
-    const ppt = getHost()
+export async function startLivePresentation(id: PresentationProvider, filePath: string, slide = 1) {
+    // another program is showing a presentation: close it
+    if (currentPath && provider !== id) hosts[provider]?.request("close").catch((err) => console.warn("Closing presentation:", (err as Error).message))
+
+    provider = id
+    const host = getHost(id)
     session++
     currentPath = filePath
     info = null
+    hostBusy = false
+    blocked = false
     live = emptyState()
     update({ status: "opening" })
 
     try {
-        const opened = await ppt.request<{ slides: number; info: PowerPointInfo }>("open", { path: filePath, readOnly: true })
+        const opened = await host.request<{ slides: number; info: HostPresentationInfo }>("open", { path: filePath, readOnly: true })
         info = opened.info
 
         const folder = thumbnailFolder(filePath)
         const cached = cachedThumbnails(folder, opened.slides)
         update({ slides: opened.slides, hidden: info.hidden || [], aspectRatio: info.width && info.height ? info.width / info.height : 16 / 9, thumbnails: cached })
 
-        const state = await ppt.request<PowerPointState>("start", { slide })
+        const state = await host.request<HostState>("start", { slide })
         applyState(state)
         refocusFreeShow()
 
-        if (cached.some((a) => !a)) await ppt.request("thumbnails", { dir: folder, width: THUMBNAIL_WIDTH })
+        if (cached.some((a) => !a)) await host.request("thumbnails", { dir: folder, width: THUMBNAIL_WIDTH })
     } catch (err) {
-        console.error("PowerPoint:", err)
+        console.error(`${host.name}:`, err)
         update({ status: "error", error: (err as Error).message })
-        sendToMain(ToMain.ALERT, "PowerPoint: " + (err as Error).message)
+        sendToMain(ToMain.ALERT, `${host.name}: ${(err as Error).message}`)
     }
 }
 
-export async function controlPowerPoint(action: string, index?: number) {
+export async function controlLivePresentation(action: string, index?: number) {
+    const host = hosts[provider]
     if (!host?.running || !currentPath) return
 
     try {
@@ -148,10 +201,10 @@ export async function controlPowerPoint(action: string, index?: number) {
             return
         }
 
-        const state = await host.request<PowerPointState>(action, action === "goto" ? { index } : {})
+        const state = await host.request<HostState>(action, action === "goto" ? { index } : {})
         applyState(state)
     } catch (err) {
-        console.warn("PowerPoint control:", (err as Error).message)
+        console.warn(`${host.name} control:`, (err as Error).message)
         if ((err as Error).message.includes("not responding")) {
             blocked = true
             update({ busy: true })
@@ -159,17 +212,17 @@ export async function controlPowerPoint(action: string, index?: number) {
     }
 }
 
-export function isPowerPointActive() {
+export function isLivePresentationActive() {
     return !!currentPath
 }
 
-export function stopPowerPointHost() {
-    host?.stop()
-    host = null
+export function stopPresentationHosts() {
+    Object.values(hosts).forEach((host) => host?.stop())
+    Object.keys(hosts).forEach((key) => delete hosts[key as PresentationProvider])
     currentPath = ""
 }
 
-// PowerPoint's slideshow window takes the focus (and covers output windows) when it starts
+// the slideshow window takes the focus (and covers output windows) when it starts
 function refocusFreeShow() {
     setTimeout(() => {
         // stage displays first, so an audience output sharing their screen ends up on top

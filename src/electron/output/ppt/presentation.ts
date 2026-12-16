@@ -5,7 +5,8 @@ import { ToMain } from "../../../types/IPC/ToMain"
 import { sendToMain } from "../../IPC/main"
 import { OutputHelper } from "../OutputHelper"
 import { OutputValues } from "../helpers/OutputValues"
-import { controlPowerPoint, isPowerPointActive, startPowerPoint } from "./powerpointWindows"
+import type { PresentationProvider } from "../../../types/Presentation"
+import { controlLivePresentation, isLibreOfficeLiveAvailable, isLivePresentationActive, startLivePresentation } from "./presentationLive"
 
 // from "slideshow" - "connector.js"
 const connectors = {
@@ -14,20 +15,25 @@ const connectors = {
 }
 
 export function getPresentationApplications() {
-    const list: string[] = (connectors as any)[os.platform()] || []
+    const list: string[] = [...((connectors as any)[os.platform()] || [])]
+    if (isLibreOfficeLiveAvailable()) list.push("LibreOffice")
     return list
 }
 
-// Windows + PowerPoint uses the COM host (powerpointWindows.ts); other platforms/apps keep the "slideshow" package
-function useWindowsPowerPoint(program = "PowerPoint") {
-    return os.platform() === "win32" && program.toLowerCase().replaceAll(" ", "") === "powerpoint"
+// programs with a live host (presentationLive.ts); other platforms/apps keep the "slideshow" package
+function getLiveProvider(program = "PowerPoint"): PresentationProvider | null {
+    const name = program.toLowerCase().replaceAll(" ", "")
+    if (name === "powerpoint" && os.platform() === "win32") return "powerpoint"
+    if (name === "libreoffice") return "libreoffice"
+    return null
 }
 
 let alwaysOnTopDisabled: string[] = []
 let starting = false
 export async function startSlideshow(data: { path: string; program: string; slide?: number }) {
-    if (useWindowsPowerPoint(data.program)) {
-        await startPowerPoint(data.path, data.slide)
+    const liveProvider = getLiveProvider(data.program)
+    if (liveProvider) {
+        await startLivePresentation(liveProvider, data.path, data.slide)
         return
     }
 
@@ -216,8 +222,8 @@ const presentationActions = {
 }
 
 export async function presentationControl(data: { action: string; index?: number }) {
-    if (isPowerPointActive()) {
-        await controlPowerPoint(data.action, data.index)
+    if (isLivePresentationActive()) {
+        await controlLivePresentation(data.action, data.index)
         return
     }
 

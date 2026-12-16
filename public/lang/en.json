@@ -1648,7 +1648,7 @@
         "next": "Next",
         "next_animation": "Next click: animation $1 of $2 on this slide",
         "end_of_show": "End of presentation",
-        "not_responding": "PowerPoint is not responding. Check if a dialog is open in PowerPoint.",
+        "not_responding": "The presentation program is not responding. Check if a dialog is open in it.",
         "waiting_window": "Waiting for the slideshow window...",
         "black_screen": "Black screen",
         "hidden_slide": "Hidden"

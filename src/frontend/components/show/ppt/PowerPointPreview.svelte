@@ -52,7 +52,7 @@
 
     $: outSlide = getOutputContent("", $outputs)
 
-    // new provider (PowerPoint on Windows): the main process reports the slideshow window, no title matching needed
+    // live providers (PowerPoint on Windows, LibreOffice): the main process reports the slideshow window, no title matching needed
     $: live = $presentationData?.id === show.id ? ($presentationData.live as PresentationLiveState | undefined) : undefined
     $: if (live?.windowId && outSlide?.id === show.id) setOutputWindow(live.windowId)
     function setOutputWindow(windowId: string) {
@@ -118,7 +118,7 @@
     </Center>
 {:else if live?.status === "error"}
     <Center>
-        <p>PowerPoint: {live.error || ""}</p>
+        <p>{live.provider === "libreoffice" ? "LibreOffice" : "PowerPoint"}: {live.error || ""}</p>
         <Button on:click={restartPresentation} style="margin-top: 8px;"><T id="presentation_control.try_again" /></Button>
     </Center>
 {:else if outSlide?.id === show.id && live}

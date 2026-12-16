@@ -9,7 +9,7 @@ import { OutputHelper } from "../output/OutputHelper"
 import { closeServers } from "../servers"
 import { RtmpStreamer } from "../streaming/RtmpStreamer"
 import { stopApiListener } from "./api"
-import { stopPowerPointHost } from "../output/ppt/powerpointWindows"
+import { stopPresentationHosts } from "../output/ppt/presentationLive"
 import { stopMidi } from "./midi"
 import { SpeechToText } from "../ai/stt/SpeechToTextManager"
 import { unsetPlayingAudio } from "../audio/nowPlaying"
@@ -46,7 +46,7 @@ export async function exitApp() {
 
     closeServers()
     stopApiListener()
-    stopPowerPointHost()
+    stopPresentationHosts()
 
     stopMidi()
 

@@ -1,6 +1,8 @@
-// Live state of an external presentation program (PowerPoint, ...) controlled by FreeShow
+// Live state of an external presentation program (PowerPoint, LibreOffice) controlled by FreeShow
+export type PresentationProvider = "powerpoint" | "libreoffice"
+
 export interface PresentationLiveState {
-    provider: "powerpoint"
+    provider: PresentationProvider
     /** closed | opening | editing | running | black | white | ended | error */
     status: string
     position: number

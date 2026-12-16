@@ -55,7 +55,7 @@ const DEFAULT_SOFFICE_PATHS: Record<string, string[]> = {
     linux: ["/usr/bin/soffice", "/usr/bin/libreoffice"]
 }
 
-function getSofficePath(): string {
+export function getSofficePath(): string {
     const paths = DEFAULT_SOFFICE_PATHS[process.platform] || []
     return paths.find((p) => fs.existsSync(p)) || "soffice"
 }
