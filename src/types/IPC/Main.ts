@@ -248,7 +248,7 @@ export interface MainSendPayloads {
     [Main.READ_AUDIO_METADATA]: { filePath: string }
     [Main.CAPTURE_SLIDE]: { output: { [key: string]: Output }; resolution: Resolution }
     [Main.START_SLIDESHOW]: { path: string; program: string; slide?: number }
-    [Main.PRESENTATION_CONTROL]: { action: string; index?: number }
+    [Main.PRESENTATION_CONTROL]: { action: string; index?: number; windowId?: string; windowName?: string; keyMode?: "post" | "focus" }
     [Main.START]: { ports: { [key: string]: number }; max: number; disabled: { [key: string]: boolean }; data: { [key: string]: ServerData } }
     [Main.SERVER_DATA]: { [key: string]: any }
     [Main.WEBSOCKET_START]: { port?: number; password?: string }

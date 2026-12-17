@@ -6,6 +6,7 @@ import { sendToMain } from "../../IPC/main"
 import { OutputHelper } from "../OutputHelper"
 import { OutputValues } from "../helpers/OutputValues"
 import type { PresentationProvider } from "../../../types/Presentation"
+import type { LiveControlData } from "./presentationLive"
 import { controlLivePresentation, isLibreOfficeLiveAvailable, isLivePresentationActive, startLivePresentation } from "./presentationLive"
 
 // from "slideshow" - "connector.js"
@@ -14,9 +15,13 @@ const connectors = {
     win32: ["PowerPoint"] // , "PowerPoint 2010", "PowerPoint 2013"
 }
 
+// any program: capture a window the user picks, and send it keys (presentationLive.ts)
+export const OTHER_PROGRAM = "Other program"
+
 export function getPresentationApplications() {
     const list: string[] = [...((connectors as any)[os.platform()] || [])]
     if (isLibreOfficeLiveAvailable()) list.push("LibreOffice")
+    list.push(OTHER_PROGRAM)
     return list
 }
 
@@ -25,6 +30,7 @@ function getLiveProvider(program = "PowerPoint"): PresentationProvider | null {
     const name = program.toLowerCase().replaceAll(" ", "")
     if (name === "powerpoint" && os.platform() === "win32") return "powerpoint"
     if (name === "libreoffice") return "libreoffice"
+    if (name === OTHER_PROGRAM.toLowerCase().replaceAll(" ", "")) return "window"
     return null
 }
 
@@ -221,9 +227,9 @@ const presentationActions = {
     stop: () => stopSlideshow()
 }
 
-export async function presentationControl(data: { action: string; index?: number }) {
+export async function presentationControl(data: LiveControlData) {
     if (isLivePresentationActive()) {
-        await controlLivePresentation(data.action, data.index)
+        await controlLivePresentation(data)
         return
     }
 

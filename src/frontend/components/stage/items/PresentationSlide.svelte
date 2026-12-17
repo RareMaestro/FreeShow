@@ -1,5 +1,5 @@
 <script lang="ts">
-    // A slide of an external presentation (PowerPoint, LibreOffice): offset 0 = the live slideshow window, other offsets = slide images
+    // A slide of an external presentation (PowerPoint, LibreOffice, any window): offset 0 = the live slideshow window, other offsets = slide images
     import type { OutSlide } from "../../../../types/Show"
     import type { StageItem } from "../../../../types/Stage"
     import { presentationData } from "../../../stores"
@@ -18,7 +18,9 @@
     $: slideNumber = live ? getPresentationSlideNumber(live, slideOffset) : 0
     $: image = live && slideNumber ? live.thumbnails?.[slideNumber - 1] || "" : ""
     $: liveWindow = live && slideOffset === 0 && stageItem.presentation?.liveVideo !== false ? currentSlide?.screen?.id || live.windowId || "" : ""
-    $: ended = !!live && !slideNumber && slideOffset > 0
+    // "Other program" (any window) has no slide list: only the live window can be shown
+    $: hasSlides = live?.capabilities?.slides !== false
+    $: ended = !!live && hasSlides && !slideNumber && slideOffset > 0
     $: blanked = live?.status === "black" || live?.status === "white"
 </script>
 
@@ -36,7 +38,7 @@
         <img src={encodeFilePath(image)} alt="Slide {slideNumber}" draggable={false} />
     {:else if ended}
         <p class="text">{translateText("presentation_control.end_of_show")}</p>
-    {:else if slideNumber}
+    {:else if slideNumber && hasSlides}
         <p class="text">{slideNumber}</p>
     {/if}
 
@@ -44,7 +46,7 @@
         <div class="blanked" style="background-color: {live.status === 'white' ? 'white' : 'black'};"></div>
     {/if}
 
-    {#if live && slideNumber && stageItem.presentation?.showNumber}
+    {#if live && hasSlides && slideNumber && stageItem.presentation?.showNumber}
         <div class="number">{slideNumber} / {live.slides}</div>
     {/if}
 </div>

@@ -1663,7 +1663,18 @@
         "not_responding": "The presentation program is not responding. Check if a dialog is open in it.",
         "waiting_window": "Waiting for the slideshow window...",
         "black_screen": "Black screen",
-        "hidden_slide": "Hidden"
+        "hidden_slide": "Hidden",
+        "other_program_hint": "Open the presentation in its program and start the slideshow, then select the slideshow window below.",
+        "open_file": "Open file",
+        "refresh_windows": "Refresh the window list",
+        "no_windows": "No windows found. Start the slideshow in your presentation program.",
+        "change_window": "Change window",
+        "go_to_slide": "Go to slide",
+        "key_mode": "Send keys",
+        "key_mode_post": "In the background",
+        "key_mode_focus": "Focus the window",
+        "key_mode_tip": "If the program does not react, choose \"Focus the window\": it comes to the front for a moment for each key.",
+        "no_control": "Controlling this program from FreeShow is not available on this system. Use the program itself."
     },
     "transition": {
         "current_slide": "for current slide",

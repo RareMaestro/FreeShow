@@ -40,6 +40,7 @@ win:
         - "**/assets/bin/hid-input-helper.exe"
         - "**/assets/bin/powerpoint-host.ps1"
         - "**/assets/bin/libreoffice-host.py"
+        - "**/assets/bin/window-host.ps1"
     azureSignOptions:
         publisherName: Live Church Solutions
         endpoint: https://wus2.codesigning.azure.net/

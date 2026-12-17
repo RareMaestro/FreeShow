@@ -2,13 +2,13 @@
 // Keeps the live state (position, slideshow window capture id, slide images for "next slide" previews)
 // and sends it to the frontend. One presentation runs at a time.
 
-import { app } from "electron"
+import { app, shell } from "electron"
 import crypto from "crypto"
 import fs from "fs"
 import path from "path"
 import { getMainWindow } from "../.."
 import { ToMain } from "../../../types/IPC/ToMain"
-import type { PresentationLiveState, PresentationProvider } from "../../../types/Presentation"
+import type { PresentationCapabilities, PresentationKeyMode, PresentationLiveState, PresentationProvider } from "../../../types/Presentation"
 import { getStore } from "../../data/store"
 import { getThumbnailFolderPath } from "../../data/thumbnails"
 import { sendToMain } from "../../IPC/main"
@@ -38,7 +38,31 @@ const providers: { [key in PresentationProvider]: () => HostConfig } = {
         // LibreOffice takes ~6 s to start, up to ~100 s the first time (new profile)
         commandTimeouts: { open: { slow: 240000, dead: 300000 }, start: { slow: 20000, dead: 60000 }, close: { slow: 20000, dead: 60000 } },
         quitTimeout: 20000
+    }),
+    // any other program: the user picks its slideshow window, keys are sent to it (Windows; other platforms capture only)
+    window: () => ({
+        name: "Window",
+        command: () => ({ file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", hostScriptPath("window-host.ps1")] }),
+        timeouts: { slow: 3000, dead: 15000 },
+        quitTimeout: 1000
     })
+}
+
+const capabilities: { [key in PresentationProvider]: () => PresentationCapabilities } = {
+    powerpoint: () => ({ slides: true, thumbnails: true, control: true, chooseWindow: false }),
+    libreoffice: () => ({ slides: true, thumbnails: true, control: true, chooseWindow: false }),
+    window: () => ({ slides: false, thumbnails: false, control: isWindowControlAvailable(), chooseWindow: true })
+}
+
+// sending keys to another program's window is Windows only for now (macOS would need accessibility permission, Linux xdotool)
+function isWindowControlAvailable() {
+    return process.platform === "win32"
+}
+
+// "window:<hwnd>:0" (Windows desktop capture id) -> hwnd
+function windowHandle(windowId: string) {
+    const match = /^window:(\d+):/.exec(windowId)
+    return match ? match[1] : null
 }
 
 // the "uno" module comes with LibreOffice's own Python (Windows, macOS); Linux packages it for the system Python
@@ -66,7 +90,21 @@ let hostBusy = false
 let blocked = false
 
 function emptyState(): PresentationLiveState {
-    return { provider, status: "closed", position: 0, slides: 0, clickIndex: 0, clickCount: 0, transitioning: false, windowId: null, thumbnails: [], hidden: [], aspectRatio: 16 / 9, busy: false }
+    return {
+        provider,
+        capabilities: capabilities[provider](),
+        status: "closed",
+        position: 0,
+        slides: 0,
+        clickIndex: 0,
+        clickCount: 0,
+        transitioning: false,
+        windowId: null,
+        thumbnails: [],
+        hidden: [],
+        aspectRatio: 16 / 9,
+        busy: false
+    }
 }
 
 function getHost(id: PresentationProvider) {
@@ -97,6 +135,14 @@ function getHost(id: PresentationProvider) {
 function applyState(state: HostState) {
     if (!state) return
     blocked = !!state.blocked
+
+    if (provider === "window") {
+        // the program closed the window: let the user pick another one
+        if (state.state === "closed") update({ status: "choosing", windowId: null, windowName: undefined })
+        else update({ status: state.state, windowName: state.name || live.windowName })
+        return
+    }
+
     const windowId = state.hwnd ? `window:${state.hwnd}:0` : null
     update({
         busy: hostBusy || blocked,
@@ -156,13 +202,20 @@ export async function startLivePresentation(id: PresentationProvider, filePath: 
     if (currentPath && provider !== id) hosts[provider]?.request("close").catch((err) => console.warn("Closing presentation:", (err as Error).message))
 
     provider = id
-    const host = getHost(id)
     session++
     currentPath = filePath
     info = null
     hostBusy = false
     blocked = false
     live = emptyState()
+
+    // any other program: the user opens the file and starts its slideshow, then picks the window in FreeShow
+    if (id === "window") {
+        update({ status: "choosing" })
+        return
+    }
+
+    const host = getHost(id)
     update({ status: "opening" })
 
     try {
@@ -185,9 +238,22 @@ export async function startLivePresentation(id: PresentationProvider, filePath: 
     }
 }
 
-export async function controlLivePresentation(action: string, index?: number) {
+export interface LiveControlData {
+    action: string
+    index?: number
+    /** attach: the window picked by the user */
+    windowId?: string
+    windowName?: string
+    keyMode?: PresentationKeyMode
+}
+
+export async function controlLivePresentation(data: LiveControlData) {
+    if (!currentPath) return
+    if (provider === "window") return controlWindow(data)
+
+    const { action, index } = data
     const host = hosts[provider]
-    if (!host?.running || !currentPath) return
+    if (!host?.running) return
 
     try {
         if (action === "stop") {
@@ -209,6 +275,49 @@ export async function controlLivePresentation(action: string, index?: number) {
             blocked = true
             update({ busy: true })
         }
+    }
+}
+
+async function controlWindow({ action, index, windowId, windowName, keyMode }: LiveControlData) {
+    const control = isWindowControlAvailable()
+    const host = control ? getHost("window") : null
+    const stoppedSession = session
+
+    try {
+        if (action === "open_file") {
+            const err = await shell.openPath(currentPath)
+            if (err) sendToMain(ToMain.ALERT, err)
+            return
+        }
+
+        if (action === "attach") {
+            if (!windowId) return
+            const hwnd = windowHandle(windowId)
+            if (host && hwnd) await host.request("attach", { hwnd, mode: keyMode || "post" })
+            if (session !== stoppedSession) return
+            update({ status: "running", windowId, windowName, keyMode: keyMode || "post" })
+            return
+        }
+
+        if (action === "detach" || action === "stop") {
+            if (host?.running) await host.request("stop")
+            if (session !== stoppedSession) return
+            if (action === "detach") {
+                update({ status: "choosing", windowId: null, windowName: undefined })
+                return
+            }
+            currentPath = ""
+            live = emptyState()
+            return
+        }
+
+        if (!host || !live.windowId) return
+        if (keyMode) live.keyMode = keyMode
+        const state = await host.request<HostState>(action, { index, mode: keyMode })
+        applyState(state)
+    } catch (err) {
+        console.warn("Window control:", (err as Error).message)
+        sendToMain(ToMain.ALERT, (err as Error).message)
     }
 }
 

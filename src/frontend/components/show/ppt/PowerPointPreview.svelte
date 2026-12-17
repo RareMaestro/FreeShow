@@ -16,6 +16,7 @@
     import Center from "../../system/Center.svelte"
     import PresentationLive from "./PresentationLive.svelte"
     import ScreenCapture from "./ScreenCapture.svelte"
+    import WindowPicker from "./WindowPicker.svelte"
 
     export let show: ShowRef
 
@@ -118,9 +119,11 @@
     </Center>
 {:else if live?.status === "error"}
     <Center>
-        <p>{live.provider === "libreoffice" ? "LibreOffice" : "PowerPoint"}: {live.error || ""}</p>
+        <p>{live.provider === "libreoffice" ? "LibreOffice" : live.provider === "window" ? $special.presentationApp : "PowerPoint"}: {live.error || ""}</p>
         <Button on:click={restartPresentation} style="margin-top: 8px;"><T id="presentation_control.try_again" /></Button>
     </Center>
+{:else if outSlide?.id === show.id && live?.status === "choosing"}
+    <WindowPicker path={show.id} />
 {:else if outSlide?.id === show.id && live}
     <PresentationLive {live} titles={$presentationData.info?.titles || []} notes={$presentationData.info?.notes || []} />
 {:else if outSlide?.id === show.id}
