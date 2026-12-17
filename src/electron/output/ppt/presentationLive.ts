@@ -88,6 +88,8 @@ let live: PresentationLiveState = emptyState()
 // busy = requests time out (hostBusy) or the program rejects calls because a dialog is open (blocked)
 let hostBusy = false
 let blocked = false
+// FreeShow is closing the presentation itself (its "closed" state is expected)
+let stopping = false
 
 function emptyState(): PresentationLiveState {
     return {
@@ -143,6 +145,16 @@ function applyState(state: HostState) {
         return
     }
 
+    // the presentation closed while it was showing and FreeShow did not stop it: the program crashed or it was closed there
+    if (state.state === "closed" && !stopping && ["running", "black", "white", "ended"].includes(live.status)) {
+        const message = `${hosts[provider]?.name || provider} closed the presentation unexpectedly`
+        console.warn(message)
+        // the error text is shown after the program name
+        update({ status: "error", error: "the presentation closed unexpectedly", windowId: null, busy: false })
+        sendToMain(ToMain.ALERT, message)
+        return
+    }
+
     const windowId = state.hwnd ? `window:${state.hwnd}:0` : null
     update({
         busy: hostBusy || blocked,
@@ -187,6 +199,25 @@ function thumbnailFolder(filePath: string) {
     return path.join(getThumbnailFolderPath(), "presentations", hash)
 }
 
+// every saved version of a file gets its own folder: remove the ones not shown for a while
+const THUMBNAIL_CACHE_DAYS = 30
+function pruneThumbnailCache(current: string) {
+    const parent = path.dirname(current)
+    const limit = Date.now() - THUMBNAIL_CACHE_DAYS * 24 * 60 * 60 * 1000
+    try {
+        // mark the current folder as used
+        if (fs.existsSync(current)) fs.utimesSync(current, new Date(), new Date())
+        for (const name of fs.readdirSync(parent)) {
+            const folder = path.join(parent, name)
+            if (folder === current) continue
+            const stat = fs.statSync(folder)
+            if (stat.isDirectory() && stat.mtimeMs < limit) fs.rmSync(folder, { recursive: true, force: true })
+        }
+    } catch (err) {
+        console.warn("Cleaning presentation thumbnails:", (err as Error).message)
+    }
+}
+
 // existing exported images of an unchanged file can be shown at once
 function cachedThumbnails(folder: string, slides: number) {
     const list: (string | null)[] = []
@@ -223,6 +254,7 @@ export async function startLivePresentation(id: PresentationProvider, filePath: 
         info = opened.info
 
         const folder = thumbnailFolder(filePath)
+        pruneThumbnailCache(folder)
         const cached = cachedThumbnails(folder, opened.slides)
         update({ slides: opened.slides, hidden: info.hidden || [], aspectRatio: info.width && info.height ? info.width / info.height : 16 / 9, thumbnails: cached })
 
@@ -258,7 +290,12 @@ export async function controlLivePresentation(data: LiveControlData) {
     try {
         if (action === "stop") {
             const stoppedSession = session
-            await host.request("close")
+            stopping = true
+            try {
+                await host.request("close")
+            } finally {
+                stopping = false
+            }
             // a new presentation may have been started meanwhile (also the same file again)
             if (session !== stoppedSession) return
             update({ status: "closed", windowId: null })

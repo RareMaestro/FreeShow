@@ -154,7 +154,7 @@ class Impress:
     # ---- office process ----
 
     def connected(self):
-        if not self.ctx:
+        if self.ctx is None:
             return False
         try:
             self.desktop.getComponents()
@@ -279,7 +279,7 @@ class Impress:
             except Exception:
                 pass  # the connection drops while LibreOffice exits
 
-        if desktop:
+        if desktop is not None:
             call_with_timeout(terminate, 5)
         self.ctx = None
         self.desktop = None
@@ -338,7 +338,7 @@ class Impress:
     # ---- document ----
 
     def doc_alive(self):
-        if not self.doc:
+        if self.doc is None:
             return False
         try:
             self.doc.DrawPages.getCount()
@@ -352,7 +352,7 @@ class Impress:
             return None
         try:
             ctrl = self.doc.Presentation.getController()
-            if ctrl and ctrl.isRunning():
+            if ctrl is not None and ctrl.isRunning():
                 return ctrl
         except Exception:
             pass
@@ -387,7 +387,7 @@ class Impress:
             self.connect(self.file_args(path, read_only))
         started = time.time()
         doc = None
-        while not doc:
+        while doc is None:
             if time.time() - started > OPEN_TIMEOUT:
                 raise Exception("LibreOffice did not open the presentation")
             if self.proc and self.proc.poll() is not None and not self.connected():
@@ -396,10 +396,10 @@ class Impress:
                 doc = self.find_document(url)
             except Exception:
                 doc = None
-            if not doc:
+            if doc is None:
                 time.sleep(0.1)
 
-        if previous:
+        if previous is not None:
             # close the old deck after the new one is open: LibreOffice exits when its last document closes
             self.doc = previous
             self.close_doc(keep_office=True)
@@ -443,7 +443,7 @@ class Impress:
         if not self.doc_alive():
             raise Exception("no presentation open")
         ctrl = self.controller()
-        if not ctrl:
+        if ctrl is None:
             pres = self.doc.Presentation
             pres.IsFullScreen = True
             pres.IsAlwaysOnTop = False
@@ -454,10 +454,10 @@ class Impress:
             pres.start()
             for _ in range(100):
                 ctrl = self.controller()
-                if ctrl:
+                if ctrl is not None:
                     break
                 time.sleep(0.1)
-            if not ctrl:
+            if ctrl is None:
                 raise Exception("the slideshow did not start")
         self.blanked = 0
         if slide and int(slide) > 1:
@@ -492,7 +492,7 @@ class Impress:
                     doc.Presentation.end()
                 except Exception:
                     pass
-            if doc and self.connected():
+            if doc is not None and self.connected():
                 if keep_office or self.other_documents():
                     try:
                         doc.close(True)
@@ -501,7 +501,7 @@ class Impress:
                 else:
                     last["value"] = True
 
-        if doc and not call_with_timeout(close, 10):
+        if doc is not None and not call_with_timeout(close, 10):
             # LibreOffice hung or crashed (its crash handler can keep the process alive for minutes)
             self.kill_office()
         elif last["value"]:
@@ -512,6 +512,8 @@ class Impress:
         self.hwnd = None
         self.blanked = 0
         self.thumb_queue = []
+        # closed on purpose: no "closed" state push from the idle loop
+        self.last_state = ""
 
     # ---- state ----
 
@@ -523,7 +525,7 @@ class Impress:
         s["name"] = os.path.basename(self.path)
         s["state"] = "editing"
         ctrl = self.controller()
-        if not ctrl:
+        if ctrl is None:
             return s
         index = ctrl.getCurrentSlideIndex()
         if 0 <= index < s["slides"]:
@@ -557,7 +559,7 @@ class Impress:
 
     def control(self, cmd, req):
         ctrl = self.controller()
-        if not ctrl:
+        if ctrl is None:
             raise Exception("no running slideshow")
         if cmd == "next":
             if self.blanked:
@@ -636,7 +638,7 @@ class Impress:
 
     def quit(self):
         self.close_doc()
-        if self.desktop or self.proc:
+        if self.desktop is not None or self.proc:
             self.shutdown_office()
 
 
@@ -683,7 +685,8 @@ def main():
             line = lines.get(timeout=0.15)
         except queue.Empty:
             # idle: push state changes and export thumbnails in the background
-            if impress.doc:
+            # also once after the document was lost (LibreOffice crashed during a command), so FreeShow hears it closed
+            if impress.doc is not None or (impress.last_state and '"state": "closed"' not in impress.last_state):
                 try:
                     impress.push_state()
                 except Exception:

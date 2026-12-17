@@ -2,7 +2,7 @@
     import { getContext, onDestroy } from "svelte"
     import type { Resolution } from "../../../types/Settings"
     import type { StageItem, StageLayout as TStageLayout } from "../../../types/Stage"
-    import { activePopup, activeStage, activeTimers, allOutputs, currentWindow, dictionary, media, outputs, outputSlideCache, refreshEditSlide, stageShows, timers, variables } from "../../stores"
+    import { activePopup, activeStage, activeTimers, allOutputs, currentWindow, dictionary, media, outputs, outputSlideCache, presentationData, refreshEditSlide, stageShows, timers, variables } from "../../stores"
     import { startResizing } from "../../utils/cursor"
     import { translateText } from "../../utils/language"
     import { sendBackgroundToStage } from "../../utils/stageTalk"
@@ -204,7 +204,9 @@
     let alignElem
     let size = 100
     let prevAutoSizeKey = ""
-    $: autoSizeKey = `${currentSlide?.id || ""}_${item?.style || ""}_${item?.textFit || ""}_${currentItemText || ""}_${JSON.stringify(item?.tracker || item?.clock || item?.timer || "")}`
+    // external presentations keep the same output slide id (the file path), so notes text changes with the presentation position
+    $: presentationKey = item?.type === "slide_notes" && currentSlide?.type === "ppt" ? `${$presentationData?.live?.position ?? ""}_${$presentationData?.info?.notes?.length ?? ""}` : ""
+    $: autoSizeKey = `${currentSlide?.id || ""}_${currentSlide?.index ?? ""}_${presentationKey}_${item?.style || ""}_${item?.textFit || ""}_${currentItemText || ""}_${JSON.stringify(item?.tracker || item?.clock || item?.timer || "")}`
     $: if (alignElem && autoSizeEnabled && autoSizeKey !== prevAutoSizeKey) {
         prevAutoSizeKey = autoSizeKey
         autoSizeRetryCount = 0

@@ -63,7 +63,8 @@ function SendEvent($name, $data) { Send ([ordered]@{ event = $name; data = $data
 
 function Get-App {
     if ($script:app) {
-        try { [void]$script:app.Version; return $script:app } catch { $script:app = $null; $script:pres = $null }
+        if ((Get-AppStatus) -ne 'gone') { return $script:app }
+        $script:app = $null; $script:pres = $null; $script:appStartedByUs = $false
     }
     try { $script:app = [Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application') }
     catch {
@@ -98,24 +99,38 @@ function Find-ShowWindow {
     return $wins[0].Split('|', 2)[0]
 }
 
-function Test-Blocked {
-    # While PowerPoint shows a modal dialog it rejects COM calls (RPC_E_CALL_REJECTED / RETRYLATER).
-    # PowerShell's COM adapter turns a rejected property read into $null WITHOUT an error, so ask through InvokeMember, which does throw.
-    if (-not $script:app) { return $false }
+function Get-AppStatus {
+    # 'ok', 'blocked' or 'gone'.
+    # While PowerPoint shows a modal dialog it rejects COM calls (RPC_E_CALL_REJECTED / RETRYLATER); after it crashed or was ended
+    # every call fails. PowerShell's COM adapter turns a failed property read into $null WITHOUT an error, so ask through
+    # InvokeMember, which does throw.
+    if (-not $script:app) { return 'gone' }
     try {
         [void][System.__ComObject].InvokeMember('Version', [Reflection.BindingFlags]::GetProperty, $null, $script:app, $null)
-        return $false
+        return 'ok'
     } catch {
         $e = $_.Exception
         if ($e.InnerException) { $e = $e.InnerException }
-        return ($e.HResult -eq -2147418111 -or $e.HResult -eq -2147417846) # 0x80010001, 0x8001010A
+        if ($e.HResult -eq -2147418111 -or $e.HResult -eq -2147417846) { return 'blocked' } # 0x80010001, 0x8001010A
+        return 'gone' # e.g. 0x800706BA RPC server unavailable, 0x80010108 disconnected
     }
 }
+
+function Test-Blocked { return ((Get-AppStatus) -eq 'blocked') }
 
 function Read-State {
     $s = [ordered]@{ state = 'closed'; position = 0; slides = 0; clickIndex = 0; clickCount = 0; transitioning = $false; hwnd = $null; name = ''; blocked = $false }
     if (-not $script:pres) { return $s }
-    if (Test-Blocked) {
+    $status = Get-AppStatus
+    if ($status -eq 'gone') {
+        # PowerPoint crashed or was ended: forget it (a new start launches or finds a PowerPoint again)
+        $script:pres = $null
+        $script:app = $null
+        $script:appStartedByUs = $false
+        $script:thumbQueue.Clear()
+        return $s
+    }
+    if ($status -eq 'blocked') {
         # keep reporting the last known state, flagged, instead of the empty values the rejected calls would give
         if ($script:lastGood) { $s = [ordered]@{}; foreach ($k in $script:lastGood.Keys) { $s[$k] = $script:lastGood[$k] } }
         $s.blocked = $true
@@ -330,7 +345,8 @@ $readTask = $stdin.ReadLineAsync()
 while ($true) {
     if (-not $readTask.Wait(150)) {
         # idle: push state changes and export thumbnails in the background
-        if ($script:pres) {
+        # also once after the presentation was lost (PowerPoint crashed or closed it during a command), so FreeShow hears it closed
+        if ($script:pres -or ($script:lastState -and $script:lastState -notmatch '"state":"closed"')) {
             $s = $null
             try { $s = Push-State } catch { }
             if ($s -and -not $s.blocked -and $script:thumbQueue.Count -gt 0) { Export-NextThumbnail }
