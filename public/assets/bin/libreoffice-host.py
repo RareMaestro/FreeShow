@@ -33,6 +33,7 @@ def arg(name, default=""):
 SOFFICE = arg("--soffice", "soffice")
 PROFILE = arg("--profile", "")
 PIPE = "freeshow_impress_%d" % os.getpid()
+THUMBNAIL_QUIET_TIME = 2.5  # seconds without a command or slide change before a thumbnail is exported
 OPEN_TIMEOUT = 60
 
 stdout = open(sys.stdout.fileno(), "w", encoding="utf-8", newline="\n", closefd=False)
@@ -149,6 +150,7 @@ class Impress:
         self.thumb_queue = []
         self.thumb_dir = ""
         self.thumb_width = 960
+        self.last_change = 0  # time of the last command or slide change
         self.hwnd = None
 
     # ---- office process ----
@@ -460,6 +462,7 @@ class Impress:
             if ctrl is None:
                 raise Exception("the slideshow did not start")
         self.blanked = 0
+        self.last_change = time.monotonic()
         if slide and int(slide) > 1:
             ctrl.gotoSlideIndex(int(slide) - 1)
         self.hwnd = None
@@ -529,6 +532,8 @@ class Impress:
             return s
         index = ctrl.getCurrentSlideIndex()
         if 0 <= index < s["slides"]:
+            if self.last_position != index + 1:
+                self.last_change = time.monotonic()  # also when the slide advanced by itself
             self.last_position = index + 1
         else:
             s["transitioning"] = True
@@ -558,6 +563,7 @@ class Impress:
     # ---- control ----
 
     def control(self, cmd, req):
+        self.last_change = time.monotonic()
         ctrl = self.controller()
         if ctrl is None:
             raise Exception("no running slideshow")
@@ -619,6 +625,9 @@ class Impress:
 
     def export_next_thumbnail(self):
         if not self.thumb_queue or not self.doc_alive():
+            return
+        # LibreOffice can crash when it exports an image during a slide change: wait until the slideshow is quiet
+        if time.monotonic() - self.last_change < THUMBNAIL_QUIET_TIME:
             return
         i = self.thumb_queue.pop(0)
         path = os.path.join(self.thumb_dir, "slide-%d.png" % i)
