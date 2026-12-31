@@ -1,4 +1,5 @@
 import { app } from "electron"
+import fs from "fs"
 import path from "path"
 import { isProd } from ".."
 import { Main } from "../../types/IPC/Main"
@@ -6,7 +7,7 @@ import type { Folders, Projects } from "../../types/Projects"
 import type { Show } from "../../types/Show"
 import { restoreFiles, startBackup } from "../data/backup"
 import { _store, getStore, safeStoreSet, storeFilesData } from "../data/store"
-import { compressToZip, decompressZipStream, getZipModifiedDates } from "../data/zip"
+import { compressToZip, decompressZipStream, getZipModifiedDates, verifyZip } from "../data/zip"
 import { sendMain } from "../IPC/main"
 import { asyncPool, createFolder, deleteFile, deleteFolderAsync, doesPathExistAsync, getDataFolderPath, getFileStatsAsync, getTimePointString, loadShows, moveFileAsync, readFileAsync, readFolderAsync, writeFileAsync } from "../utils/files"
 import { clone, getMachineId } from "../utils/helpers"
@@ -174,6 +175,8 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
     // MERGE
     const cloudBibleNames: string[] = []
     const cloudShowNames: string[] = []
+    const downloadedBibleFiles = new Set<string>()
+    const downloadedShowFiles = new Set<string>()
 
     await asyncPool(50, extractedFiles, async (file) => {
         if (!file) return
@@ -189,6 +192,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 cloudBibleNames.push(bibleName)
 
                 if (data.method === "replace") {
+                    downloadedBibleFiles.add(bibleName)
                     await moveFileAsync(cloudPath, localBiblePath)
                     return
                 }
@@ -199,7 +203,10 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 const result = await checkCloudEntry("BIBLES", bibleName, null, getLocalData, isCloudNewer)
 
                 if (result.action === "delete") deleteFile(localBiblePath)
-                else if (result.action === "create" || result.action === "download") await moveFileAsync(cloudPath, localBiblePath)
+                else if (result.action === "create" || result.action === "download") {
+                    downloadedBibleFiles.add(bibleName)
+                    await moveFileAsync(cloudPath, localBiblePath)
+                }
             } catch (err) {
                 console.error("Failed to write bible:", file?.name, err)
             }
@@ -239,6 +246,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                 async function download(isNew: boolean) {
                     if (!isNew) replacedShows.push(show.name)
                     if (_id) downloadedShowIds.push(_id)
+                    downloadedShowFiles.add(fileName)
                     await writeFileAsync(localShowPath, cloudFile)
                 }
             } catch (err) {
@@ -282,6 +290,7 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
                     async function download(isNew: boolean) {
                         if (!isNew) replacedShows.push(show.name)
                         if (id) downloadedShowIds.push(id)
+                        downloadedShowFiles.add(fileName)
                         await writeFileAsync(localShowPath, JSON.stringify([id, show]))
                     }
                 } catch (err) {
@@ -360,8 +369,26 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
 
                             const result = await checkCloudEntry(id, type + "." + key, value, getLocalData)
 
+                            const mergeProjectShows = (winner: any, loser: any) => {
+                                if (type !== "projects" || !Array.isArray(winner?.shows) || !Array.isArray(loser?.shows)) return
+                                const existingIds = new Set(winner.shows.map((s: any) => s?.id).filter(Boolean))
+                                for (const s of loser.shows) {
+                                    if (s?.id && !existingIds.has(s.id)) winner.shows.push(s)
+                                }
+                            }
+
                             if (result.action === "delete") delete localData[type][key]
-                            else if (result.action === "create" || result.action === "download") localData[type][key] = value
+                            else if (result.action === "create" || result.action === "download") {
+                                const merged = clone(value)
+                                mergeProjectShows(merged, localData[type][key])
+                                localData[type][key] = merged
+                            } else if (result.action === "upload" && localData[type][key]) {
+                                mergeProjectShows(localData[type][key], value)
+                                if ((value.modified || 0) === (localData[type][key].modified || 0) && JSON.stringify(localData[type][key]) !== JSON.stringify(value)) {
+                                    // Bump modified timestamp on a tie so the other device downloads this change instead of reverting it
+                                    localData[type][key].modified = Math.max(Date.now(), (value.modified || 0) + 1)
+                                }
+                            }
                         })
                     )
 
@@ -422,30 +449,50 @@ export async function syncData(data: { id: SyncProviderId; churchId: string; tea
     })
 
     // check any local instance not in cloud
-    if (showsFound) {
-        const showNames = await readFolderAsync(showsFolder)
-        const localShows = getLocalOnlyKeys(cloudShowNames, showNames)
-        for (const fileName of localShows) {
-            const result = checkLocalEntry("SHOWS_CONTENT", fileName)
+    async function reconcileLocalFiles(folder: string, cloudNames: string[], downloadedFiles: Set<string>, changeId: ChangeId) {
+        const localNames = await readFolderAsync(folder)
+        const localNamesSet = new Set(localNames)
+        const cloudNamesLower = new Map(cloudNames.map((n) => [n.toLowerCase(), n]))
 
-            const localShowPath = path.join(showsFolder, fileName)
-            if (result.action === "delete") deleteFile(localShowPath)
+        for (const fileName of getLocalOnlyKeys(cloudNames, localNames)) {
+            const localPath = path.join(folder, fileName)
+
+            const cloudName = cloudNamesLower.get(fileName.toLowerCase())
+            if (cloudName && !localNamesSet.has(cloudName)) {
+                // Case-only rename on a case-insensitive filesystem: match cloud casing if downloaded, otherwise keep local
+                if (downloadedFiles.has(cloudName)) await fs.promises.rename(localPath, path.join(folder, cloudName))
+                continue
+            }
+
+            const result = checkLocalEntry(changeId, fileName)
+            if (result.action === "delete") deleteFile(localPath)
         }
+    }
+
+    if (showsFound) {
+        // Remove local-only show files whose ID duplicates a newly downloaded show (e.g. rename in read_only mode)
+        if (downloadedShowIds.length) {
+            const downloadedIdSet = new Set(downloadedShowIds)
+            const cloudNameLowerSet = new Set(cloudShowNames.map((n) => n.toLowerCase()))
+            const localShowNames = await readFolderAsync(showsFolder)
+            for (const fileName of localShowNames) {
+                if (cloudNameLowerSet.has(fileName.toLowerCase()) || !fileName.toLowerCase().endsWith(".show")) continue
+                const localPath = path.join(showsFolder, fileName)
+                const localParsed = safeParseJSON(await readFileAsync(localPath))
+                if (Array.isArray(localParsed) && downloadedIdSet.has(localParsed[0])) {
+                    deleteFile(localPath)
+                }
+            }
+        }
+
+        await reconcileLocalFiles(showsFolder, cloudShowNames, downloadedShowFiles, "SHOWS_CONTENT")
 
         // send to frontend
         loadShows(false, replacedShows)
         if (_store.SHOWS) sendMain(Main.SHOWS, _store.SHOWS.store)
     }
 
-    // check any local instance not in cloud
-    const bibleNames = await readFolderAsync(biblesFolder)
-    const localBibles = getLocalOnlyKeys(cloudBibleNames, bibleNames)
-    for (const fileName of localBibles) {
-        const result = checkLocalEntry("BIBLES", fileName)
-
-        const localBiblePath = path.join(biblesFolder, fileName)
-        if (result.action === "delete") deleteFile(localBiblePath)
-    }
+    await reconcileLocalFiles(biblesFolder, cloudBibleNames, downloadedBibleFiles, "BIBLES")
 
     if (readOnly || (!localMergedIn && !ledger.localMergedIn)) {
         // store the last modified cloud time, to prevent overwriting cloud data with old local data
@@ -628,6 +675,12 @@ async function compressUserData(): Promise<string | null> {
         return null
     }
 
+    if (!(await verifyZip(zipPath))) {
+        console.error("Compressed cloud sync zip failed verification:", zipPath)
+        deleteFile(zipPath)
+        return null
+    }
+
     await deleteUnusedZips(outputFolderPath, zipPath)
 
     return zipPath
@@ -674,7 +727,7 @@ async function checkCloudEntry(id: ChangeId, key: string, cloudData: any, getLoc
     const localValue = await getLocalData()
 
     // exists only in cloud → the ledger decides (create / skip)
-    if (!localValue) return ledger.resolveCloudEntry(id, key, false)
+    if (!localValue) return ledger.resolveCloudEntry(id, key, false, false, cloudModTime)
 
     // exists both locally and in cloud → resolve the tie by modified time (newest wins) and let the
     // ledger apply it — it still forces delete/skip first if the item is marked deleted/created.

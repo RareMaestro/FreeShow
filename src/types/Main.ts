@@ -27,6 +27,8 @@ export interface OS {
     platform: NodeJS.Platform
     name: string
     arch: string
+    wayland?: boolean
+    locale?: string
 }
 
 export interface SpotifyState {
@@ -231,6 +233,7 @@ export type AudioType = "music" | "effect"
 export interface MediaCodecInfo {
     path: string
     codecs: string[]
+    videoCodecs?: string[]
     mimeType: string
     mimeCodec: string
 }
@@ -463,6 +466,7 @@ export type Popups =
     | "manage_tags"
     | "about"
     | "update_manager"
+    | "performance"
     | "shortcuts"
     | "unsaved"
     | "restore"

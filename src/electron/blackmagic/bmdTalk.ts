@@ -47,6 +47,10 @@ export const bmResponses: any = {
  */
 export async function initializeSender(data: Output, window: BrowserWindow, id: string) {
     if (!window || window.isDestroyed()) return
+    if (data.enabled === false) {
+        BlackmagicSender.stop(id)
+        return
+    }
 
     const bmdData = data.blackmagicData || {}
 
@@ -95,6 +99,7 @@ export async function initializeSender(data: Output, window: BrowserWindow, id: 
 
     // Wait for window to resize
     await wait(100)
+    if (!window || window.isDestroyed() || !OutputHelper.getOutput(id)) return
 
     const deviceId = bmdData.deviceId
     const deviceIndex = BlackmagicManager.getIndexById(deviceId)
@@ -103,7 +108,9 @@ export async function initializeSender(data: Output, window: BrowserWindow, id: 
         return
     }
 
-    if (data.blackmagic) await BlackmagicSender.initialize(id, deviceIndex, bmdData.displayMode, bmdData.pixelFormat, bmdData.alphaKey, 2, bmdData.sdr !== false ? "rec709" : "passthrough")
+    // alpha type is only set for premultiplied alpha, unset keeps the previous straight alpha
+    const premultipliedAlpha = bmdData.alphaKey === true && bmdData.alphaType === "premultiplied"
+    if (data.blackmagic) await BlackmagicSender.initialize(id, deviceIndex, bmdData.displayMode, bmdData.pixelFormat, bmdData.alphaKey, 2, bmdData.sdr !== false ? "rec709" : "passthrough", premultipliedAlpha)
     else BlackmagicSender.stop(id)
 
     // get & set custom frame rate

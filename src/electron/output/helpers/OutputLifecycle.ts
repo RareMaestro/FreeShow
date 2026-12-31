@@ -18,10 +18,12 @@ import { gpuCompositingAvailable, gpuStateSettled } from "../../utils/gpu"
 import { wait } from "../../utils/helpers"
 import { ruleViolation } from "../../utils/ruleCheck"
 import { outputOptions } from "../../utils/windowOptions"
+import type { Output as OutputObject } from "../Output"
 import { OutputHelper } from "../OutputHelper"
 import { MediaLayers } from "./MediaLayers"
 import { setOutputAlwaysOnTop, useOutputPanel } from "./OutputAlwaysOnTop"
 import { OutputPresenter } from "./OutputPresenter"
+import { OutputFade } from "./OutputFade"
 import { OutputVisibility } from "./OutputVisibility"
 import { RenderGroups } from "./RenderGroups"
 
@@ -335,7 +337,7 @@ export class OutputLifecycle {
 
     // offscreen mode is fixed at creation: capture surfaces are rebuilt here, offscreen output windows by the app
     private static rebuildAfterDemotion() {
-        let needsAppRestart = false
+        const osrIdsToRestart: string[] = []
         for (const id of OutputHelper.getKeys()) {
             const output = OutputHelper.getOutput(id)
             if (!output) continue
@@ -348,10 +350,13 @@ export class OutputLifecycle {
                 const mode = OutputHelper.getOutput(id)?.captureWindow ? "a new capture surface" : "its own window"
                 console.info(`[OSR ${id}] capture restarted on the CPU path, from ${mode}`)
             } else if (output.osr) {
-                needsAppRestart = true
+                osrIdsToRestart.push(id)
             }
         }
-        if (needsAppRestart) toApp(OUTPUT, { channel: "RESTART", data: {} })
+        // only restart the affected offscreen outputs so visible non-OSR output windows aren't torn down
+        for (const id of osrIdsToRestart) {
+            toApp(OUTPUT, { channel: "RESTART", data: { id } })
+        }
     }
 
     // presented frames come from the capture worker, which runs only on the shared-texture path
@@ -413,6 +418,7 @@ export class OutputLifecycle {
         output.osr = false
         if (RenderGroups.isRegistered(id)) RenderGroups.setRenderable(id, false)
         OutputPresenter.stop(id)
+        MediaLayers.removeOutput(id)
         this.stopOsrPaintDrive(id)
         try {
             this.osrCaptureAddon?.releasePool?.(id)
@@ -1543,6 +1549,7 @@ export class OutputLifecycle {
 
     static async removeOutput(id: string, reopen: Output | null = null) {
         this.clearPendingCaptureStart(id)
+        OutputFade.remove(id)
 
         // followers move at once; the remaining class shrinks to its new largest size
         const classmates = RenderGroups.isRegistered(id) ? RenderGroups.classMembers(id).filter((m) => m !== id) : []
@@ -1631,6 +1638,8 @@ export class OutputLifecycle {
         const locked = output.boundsLocked === true || output.invisible === true
         const movable = OutputHelper.Bounds.moveEnabled && !locked
 
+        if (this.applyLinuxPanelFullscreen(output, movable)) return
+
         output.window.setResizable(movable)
         output.window.setMovable(movable)
 
@@ -1642,6 +1651,27 @@ export class OutputLifecycle {
             output.window.setMinimumSize(0, 0)
             output.window.setMaximumSize(99999, 99999)
         }
+    }
+
+    // Linux desktops push normal windows out from under their panel, only a fullscreen window can cover it (and it has to be resizable)
+    private static applyLinuxPanelFullscreen(output: OutputObject, movable: boolean): boolean {
+        if (process.platform !== "linux") return false
+
+        const bounds = output.intendedBounds || output.window.getBounds()
+        const same = (a: Electron.Rectangle, b: Electron.Rectangle) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+        const shouldFullscreen = !movable && output.window.isVisible() && screen.getAllDisplays().some((d) => same(d.bounds, bounds) && !same(d.workArea, d.bounds))
+
+        if (!shouldFullscreen) {
+            if (output.window.isFullScreen()) output.window.setFullScreen(false)
+            return false
+        }
+
+        output.window.setMinimumSize(0, 0)
+        output.window.setMaximumSize(99999, 99999)
+        output.window.setResizable(true)
+        output.window.setMovable(false)
+        output.window.setFullScreen(true)
+        return true
     }
 
     private static closingAllOutputs = false

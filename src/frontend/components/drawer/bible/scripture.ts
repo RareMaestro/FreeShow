@@ -14,6 +14,7 @@ import { requestMain, sendMain } from "../../../IPC/main"
 import { findBestBreak, splitTextContentInHalf } from "../../../show/slides"
 import { activeProject, activeScripture, activeShow, drawerTabsData, media, notFound, outLocked, overlays, scriptureHistory, scriptures, scripturesCache, scriptureSettings, styles, templates } from "../../../stores"
 import { trackScriptureUsage } from "../../../utils/analytics"
+import { markScriptureSaved } from "../../../utils/save"
 import { TemplateHelper } from "../../../utils/templates"
 import { getKey } from "../../../values/keys"
 import { customActionActivation } from "../../actions/actions"
@@ -122,8 +123,10 @@ async function getLocalBible(id: string) {
     if (Object.keys(metadata).length) localBible.metadata = metadata
     if (!localBible.name) localBible.name = scriptureData.name || ""
 
+    const cachedBible = clone(localBible)
+    markScriptureSaved(id, cachedBible)
     scripturesCache.update((a) => {
-        a[id] = clone(localBible)
+        a[id] = cachedBible
         return a
     })
 
@@ -714,16 +717,17 @@ function estimateLinesForVerses(verses: { text: string; verseId: string }[], cha
             }
         }
 
-        const words = text.split(/\s+/)
-        for (const word of words) {
-            if (!word) continue
+        const segmenter = new Intl.Segmenter(undefined, { granularity: "word" })
+        for (const { segment, isWordLike } of segmenter.segment(text)) {
+            if (!isWordLike && !segment.trim()) continue
+            const tokenWidth = segment.length
             if (currentLineLength === 0) {
-                currentLineLength = word.length
-            } else if (currentLineLength + 1 + word.length <= charsPerLine) {
-                currentLineLength += 1 + word.length
+                currentLineLength = tokenWidth
+            } else if (currentLineLength + 1 + tokenWidth <= charsPerLine) {
+                currentLineLength += 1 + tokenWidth
             } else {
                 lines++
-                currentLineLength = word.length
+                currentLineLength = tokenWidth
             }
         }
     }
@@ -857,7 +861,7 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
         })
     })
 
-    let slidesString = JSON.stringify(slides)
+    const slideStrings = slides.map((slide) => JSON.stringify(slide))
 
     const splittedSlidesContent = onlyOne ? [biblesContent] : splitContent(biblesContent, perSlide)
 
@@ -865,7 +869,7 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
     const versesOnIndividualLines = get(scriptureSettings).versesOnIndividualLines
 
     // hide verse number if just one verse selected and a reference is showing the verse
-    const hasVerseReference = /\{scripture1?_(reference|verse)/.test(slidesString)
+    const hasVerseReference = slideStrings.some((s) => /\{scripture1?_(reference|verse)/.test(s))
     if (totalVerses === 1 && hasVerseReference) {
         verseNumbers = false
     }
@@ -921,6 +925,8 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
     let globalCustomDynamicValues: { [key: string]: string } = {}
     let slideDynamicValues: { [key: string]: string | [string, string][] }[] = []
 
+    const slideOffset = _template.getSetting("firstSlideTemplate") && !onlyOne ? 1 : 0
+
     for (let i = 0; i < splittedSlidesContent.length; i++) {
         if (!scriptureVerseContent[i]) scriptureVerseContent[i] = []
         if (!slideDynamicValues[i]) slideDynamicValues[i] = {}
@@ -971,6 +977,7 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
                 })
             })
 
+            const slideIndex = i + slideOffset
             const verses = buildFullReferenceRange(bible.chapters, bible.activeVerses)
             const justVerses = verses.split(divider)[1] || ""
             if (j === 0) {
@@ -980,21 +987,26 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
                 slideDynamicValues[i].scripture_reference = format(mergedReference)
                 slideDynamicValues[i][`{key_${i}_${j}}`] = `scripture_text`
                 slideDynamicValues[i].scripture_verses = format(justVerses)
-                slidesString = slidesString.replace(`{scripture_reference}`, format(mergedReference))
-                slidesString = slidesString.replace("{scripture_text}", `{key_${i}_${j}}`)
-                slidesString = slidesString.replace("{scripture_verses}", format(justVerses))
+                if (slideStrings[slideIndex]) {
+                    slideStrings[slideIndex] = slideStrings[slideIndex].replaceAll(`{scripture_reference}`, format(mergedReference)).replaceAll("{scripture_text}", `{key_${i}_${j}}`).replaceAll("{scripture_verses}", format(justVerses))
+                }
             }
             const reference = `${bible.book} ${verses}`.trim()
             slideDynamicValues[i][`scripture${j + 1}_reference`] = format(reference)
             slideDynamicValues[i][`{key_${i}_${j}}`] = `scripture${j + 1}_text`
             slideDynamicValues[i][`scripture${j + 1}_verses`] = format(justVerses)
-            slidesString = slidesString.replace(`{scripture${j + 1}_reference}`, format(reference))
-            slidesString = slidesString.replace(`{scripture${j + 1}_text}`, `{key_${i}_${j}}`)
-            slidesString = slidesString.replace(`{scripture${j + 1}_verses}`, format(justVerses))
+            if (slideStrings[slideIndex]) {
+                slideStrings[slideIndex] = slideStrings[slideIndex]
+                    .replaceAll(`{scripture${j + 1}_reference}`, format(reference))
+                    .replaceAll(`{scripture${j + 1}_text}`, `{key_${i}_${j}}`)
+                    .replaceAll(`{scripture${j + 1}_verses}`, format(justVerses))
+            }
 
             if (j === 0) groupNames.push(reference)
         }
     }
+
+    let slidesString = `[${slideStrings.join(",")}]`
 
     // remove style only values
     for (let i = 0; i <= 4; i++) {
@@ -1086,84 +1098,87 @@ export async function getScriptureSlidesNew(data: any, onlyOne = false, disableR
                     item.lines?.forEach((line) => {
                         if (!line?.text) return
 
-                        // Find which text object contains the key
-                        const keyIndex = line.text.findIndex((textObj) => textObj.value?.includes(itemKey))
-                        if (keyIndex === -1) return
+                        while (true) {
+                            // Find which text object contains the key
+                            const keyIndex = line.text.findIndex((textObj) => textObj.value?.includes(itemKey))
+                            if (keyIndex === -1) break
 
-                        const keyTextObj = line.text[keyIndex]
-                        const parts = keyTextObj.value.split(itemKey)
-                        let newLineText: any[] = []
+                            const keyTextObj = line.text[keyIndex]
+                            const parts = keyTextObj.value.split(itemKey)
+                            let newLineText: any[] = []
 
-                        // auto size gives every text object one size, so the title's px becomes a share of the verse text px
-                        const textSize = Number(keyTextObj.style?.match(/font-size:\s*(\d+)px/)?.[1]) || 100
-                        const titleStyle = undertitleStyle.replace(/font-size:\s*(\d+)px/, (_, size) => `font-size: ${Math.round((size / textSize) * 100)}%`)
+                            // auto size gives every text object one size, so the title's px becomes a share of the verse text px
+                            const textSize = Number(keyTextObj.style?.match(/font-size:\s*(\d+)px/)?.[1]) || 100
+                            const titleStyle = undertitleStyle.replace(/font-size:\s*(\d+)px/, (_, size) => `font-size: ${Math.round((size / textSize) * 100)}%`)
 
-                        // Add text objects before the key
-                        newLineText.push(...line.text.slice(0, keyIndex))
+                            // Add text objects before the key
+                            newLineText.push(...line.text.slice(0, keyIndex))
 
-                        // Add text before the key placeholder
-                        if (parts[0]) newLineText.push({ ...keyTextObj, value: parts[0] })
+                            // Add text before the key placeholder
+                            if (parts[0]) newLineText.push({ ...keyTextObj, value: parts[0] })
 
-                        // Add verse content
-                        bibleVerses.forEach((verse, i) => {
-                            // the title goes before the verse number
-                            const [, title = "", verseText = verse.text] = verse.text.match(/^(<span class="undertitle">.*?<\/span>)(.*)/) || []
-                            if (title) {
-                                let value = formatBibleText(title)
-                                if (titleStyle) value = value.replace('">', `" style="${titleStyle}">`)
-                                newLineText.push({ ...keyTextObj, value, sourceDynamicKey: `${valueName}:${i}` })
-                            }
+                            // Add verse content
+                            bibleVerses.forEach((verse, i) => {
+                                // the title goes before the verse number
+                                const [, title = "", verseText = verse.text] = verse.text.match(/^(<span class="undertitle">.*?<\/span>)(.*)/) || []
+                                if (title) {
+                                    let value = formatBibleText(title)
+                                    if (titleStyle) value = value.replace('">', `" style="${titleStyle}">`)
+                                    newLineText.push({ ...keyTextObj, value, sourceDynamicKey: `${valueName}:${i}` })
+                                }
 
-                            // Verse number
-                            if (verseNumbers && verse.number) {
-                                const size = verseNumberSize * (i === 0 ? 1.2 : 1)
-                                const numberStyle = `;${verseNumberStyles[bibleIndex + 1] || verseNumberStyles[0] || verseNumberStyle}font-size: ${size}px;margin-right: 0.3em;`
-                                newLineText.push({
-                                    ...keyTextObj,
-                                    value: verse.number,
-                                    style: (keyTextObj.style || "") + numberStyle,
-                                    customType: "disableTemplate"
-                                })
-                            }
-
-                            // Verse text with Jesus words formatting
-                            if (get(scriptureSettings).redJesus && verseText.includes("!{")) {
-                                verseText.split(/(!?\{[^}]*\}!?)/g).forEach((seg) => {
-                                    if (!seg) return
-                                    const isJesusWords = seg.startsWith("!{") && seg.endsWith("}!")
-                                    const inner = isJesusWords ? seg.slice(2, -2) : seg
-                                    const text = formatBibleText(inner)
-                                    // formatBibleText trims, keep the space between runs
-                                    const leading = /^\s/.test(inner) ? " " : ""
-                                    const trailing = text && /\s$/.test(inner) ? " " : ""
-                                    const value = leading + text + trailing
-                                    if (!value) return
-
+                                // Verse number
+                                if (verseNumbers && verse.number) {
+                                    const size = verseNumberSize * (i === 0 ? 1.2 : 1)
+                                    const numberStyle = `;${verseNumberStyles[bibleIndex + 1] || verseNumberStyles[0] || verseNumberStyle}font-size: ${size}px;margin-right: 0.3em;`
                                     newLineText.push({
                                         ...keyTextObj,
-                                        value,
-                                        sourceDynamicKey: `${valueName}:${i}`,
-                                        ...(isJesusWords && { style: (keyTextObj.style || "") + redJesusStyle, customType: "disableTemplate_jw" })
+                                        value: verse.number,
+                                        style: (keyTextObj.style || "") + numberStyle,
+                                        customType: "disableTemplate"
                                     })
-                                })
-                            } else {
-                                newLineText.push({ ...keyTextObj, value: formatBibleText(verseText), sourceDynamicKey: `${valueName}:${i}` })
-                            }
+                                }
 
-                            // Separator between verses (don't break verses in multiple parts)
-                            if (i < bibleVerses.length - 1) {
-                                const sep = getVerseSeparator(verse, bibleVerses[i + 1], versesOnIndividualLines)
-                                newLineText.push({ ...keyTextObj, value: sep, sourceDynamicKey: `${valueName}:${i}` })
-                            }
-                        })
+                                // Verse text with Jesus words formatting
+                                if (get(scriptureSettings).redJesus && verseText.includes("!{")) {
+                                    verseText.split(/(!?\{[^}]*\}!?)/g).forEach((seg) => {
+                                        if (!seg) return
+                                        const isJesusWords = seg.startsWith("!{") && seg.endsWith("}!")
+                                        const inner = isJesusWords ? seg.slice(2, -2) : seg
+                                        const text = formatBibleText(inner)
+                                        // formatBibleText trims, keep the space between runs
+                                        const leading = /^\s/.test(inner) ? " " : ""
+                                        const trailing = text && /\s$/.test(inner) ? " " : ""
+                                        const value = leading + text + trailing
+                                        if (!value) return
 
-                        // Add text after the key placeholder
-                        if (parts[1]) newLineText.push({ ...keyTextObj, value: parts[1] })
+                                        newLineText.push({
+                                            ...keyTextObj,
+                                            value,
+                                            sourceDynamicKey: `${valueName}:${i}`,
+                                            ...(isJesusWords && { style: (keyTextObj.style || "") + redJesusStyle, customType: "disableTemplate_jw" })
+                                        })
+                                    })
+                                } else {
+                                    newLineText.push({ ...keyTextObj, value: formatBibleText(verseText), sourceDynamicKey: `${valueName}:${i}` })
+                                }
 
-                        // Add text objects after the key
-                        newLineText.push(...line.text.slice(keyIndex + 1))
+                                // Separator between verses (don't break verses in multiple parts)
+                                if (i < bibleVerses.length - 1) {
+                                    const sep = getVerseSeparator(verse, bibleVerses[i + 1], versesOnIndividualLines)
+                                    newLineText.push({ ...keyTextObj, value: sep, sourceDynamicKey: `${valueName}:${i}` })
+                                }
+                            })
 
-                        line.text = newLineText.filter((a) => a.value !== "")
+                            // Add text after the key placeholder (preserve any remaining occurrences of itemKey)
+                            const afterText = parts.slice(1).join(itemKey)
+                            if (afterText) newLineText.push({ ...keyTextObj, value: afterText })
+
+                            // Add text objects after the key
+                            newLineText.push(...line.text.slice(keyIndex + 1))
+
+                            line.text = newLineText.filter((a) => a.value !== "")
+                        }
                     })
                 })
             })
@@ -1490,7 +1505,8 @@ function getDanglingBracketInfo(before: string, after: string): DanglingBracketI
     const bracketContent = (before.slice(lastOpen + 1) + after.slice(0, closingIndex)).replace(/[\[\]]/g, "").trim()
     if (!bracketContent.length) return null
 
-    const wordCount = bracketContent.split(/\s+/).filter(Boolean).length
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "word" })
+    const wordCount = [...segmenter.segment(bracketContent)].filter((s) => s.isWordLike).length
     if (!wordCount || wordCount >= BRACKET_WORD_LIMIT) return null
 
     return { lastOpen }
@@ -1706,16 +1722,17 @@ function rebalanceHalves(first: string, second: string, maxLength: number, minSe
         return { first, second }
     }
 
-    const words = first.split(/\s+/).filter(Boolean)
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "word" })
+    const words = [...segmenter.segment(first)].filter((s) => s.isWordLike || s.segment.trim())
     while (words.length > 1 && second.length < minSegmentLength) {
         const moved = words.pop()
         if (!moved) break
 
-        const candidateFirst = words.join(" ").trim()
-        const candidateSecond = `${moved} ${second}`.trim()
+        const candidateFirst = first.slice(0, moved.index).trim()
+        const sep = /\w$/.test(moved.segment) && /^\w/.test(second) ? " " : ""
+        const candidateSecond = `${moved.segment}${sep}${second}`.trim()
 
         if (!candidateFirst.length || candidateFirst.length > maxLength || candidateSecond.length > maxLength) {
-            words.push(moved)
             break
         }
 

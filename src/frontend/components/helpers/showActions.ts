@@ -1,5 +1,5 @@
 import type { ExifData } from "exif"
-import type { ICommonTagsResult } from "music-metadata/lib/type"
+import type { ICommonTagsResult } from "music-metadata"
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist"
 import { get } from "svelte/store"
 import { OUTPUT } from "../../../types/Channels"
@@ -35,7 +35,6 @@ import {
     audioData,
     cachedDynamicValues,
     customMetadata,
-    dictionary,
     dynamicValueData,
     editingProjectTemplate,
     focusMode,
@@ -72,6 +71,7 @@ import { getCustomMetadata, getGroupName, getLayoutRef } from "./show"
 import { _show } from "./shows"
 import { addZero, getMonthName, getWeekday, joinTime, joinTimeBig, secondsToTime } from "./time"
 import { stopTimers } from "./timerTick"
+import { getActiveTimelinePlayback } from "../timeline/TimelinePlayback"
 
 const getProjectIndex = {
     next: (index: number | null, items: ProjectShowRef[]) => {
@@ -529,7 +529,7 @@ function playSlideActions(slideActions: SlideAction[], outputIds: string[] = [],
         // no need to "re-run" actions triggered right before output
         if (shouldTriggerBefore(a)) return
 
-        runAction(a, { slideIndex, source: "slide" })
+        runAction(a, { slideIndex, outputIds, source: "slide" })
     })
 
     playOutputStyleTemplateActions(outputIds)
@@ -757,7 +757,7 @@ export function sendMidi(data: any) {
 
 // DYNAMIC VALUES
 
-const commonOnly = ["time_str", "project_section_notes", "project_section_time", "project_item_number", "project_items_count", "show_name_next", "show_text_full", "slide_group_text", "slide_text_", "layout_notes", "slide_group_upcoming", "slide_notes_next", "exif_", "audio_subtitle", "audio_genre", "audio_year", "audio_volume", "stream_"]
+const commonOnly = ["time_str", "project_section_notes", "project_section_time", "project_item_number", "project_items_count", "show_name_next", "show_text_full", "slide_group_text", "slide_text_", "layout_notes", "slide_group_upcoming", "slide_notes_next", "slide_change_time", "exif_", "audio_subtitle", "audio_genre", "audio_year", "audio_volume", "stream_"]
 const deprecatedDynamicValues = ["show_name_next", "project_section_next", "project_section_time_next", "slide_group_next", "slide_group_next_color", "slide_notes_next", "slide_text_previous", "slide_text_current", "slide_text_next"]
 
 function insertOffsetVariants(idList: string[]): string[] {
@@ -931,7 +931,12 @@ function getValidDynamicIds(mode = ""): Set<string> {
     if (!dynamicIdsCache.has(mode)) {
         const customIds = ["slide_text", "active_project_name", "active_layers", "active_styles", "output_windows_active", "outputs_locked", "stage_output_layout", "log_song_usage"]
         const ids = [...getDynamicIds(false, mode as any), ...deprecatedDynamicValues, ...customIds]
-        const set = new Set(ids.flatMap((id) => [id, id.replace("$", "variable_"), id.replace(/(?:[+-]\d+)$/, "")]))
+        const set = new Set(
+            ids.flatMap((id) => {
+                const baseId = id.replace(/(?:[+-]\d+)$/, "")
+                return [baseId, baseId.replace("$", "variable_")]
+            })
+        )
         dynamicIdsCache.set(mode, set)
         setTimeout(() => dynamicIdsCache.clear(), 3000)
     }
@@ -1077,7 +1082,7 @@ export function replaceDynamicValues(text: string, { showId, layoutId, slideInde
         }
 
         let outputId: string = getWindowOutputId()
-        const output = get(outputs)[outputId]
+        let output = get(outputs)[outputId]
 
         // set to normal output, if stage output, for video time
         const stageLayoutId = output?.stageOutput
@@ -1085,6 +1090,7 @@ export function replaceDynamicValues(text: string, { showId, layoutId, slideInde
             const sourceOutputId = get(stageShows)[stageLayoutId]?.settings?.output
             const outputStores = isOutputWin ? get(allOutputs) : get(outputs)
             outputId = sourceOutputId && outputStores[sourceOutputId] ? sourceOutputId : getActiveOutputs(outputStores, false, true, true)[0]
+            output = outputStores[outputId]
         }
 
         const outSlide: OutSlide | null = output?.out?.slide || null
@@ -1125,7 +1131,7 @@ export function replaceDynamicValues(text: string, { showId, layoutId, slideInde
         // if (projectIndex < 0) projectIndex = get(activeShow)?.index ?? -2
         const projectRef = { id: get(activeProject) || "", index: projectIndex }
 
-        const audioPath = playingAudioIds[playingAudioIds.length - 1] // get newest
+        const audioPath = AudioPlayer.getPath(playingAudioIds[playingAudioIds.length - 1]) // get newest
 
         // custom - only from external source (Companion)
         // or used to set variable value: https://github.com/ChurchApps/FreeShow/issues/1720
@@ -1197,8 +1203,8 @@ const dynamicValues = {
     time_seconds: ({ offset }) => addZero(getOffsetDate(offset, "seconds").getSeconds()),
     // time_weeknum: () => "52",
 
-    time_str_day: ({ offset }) => getWeekday(getOffsetDate(offset, "date").getDay(), get(dictionary), true),
-    time_str_month: ({ offset }) => getMonthName(getOffsetDate(offset, "month").getMonth(), get(dictionary), true),
+    time_str_day: ({ offset }) => getWeekday(getOffsetDate(offset, "date").getDay(), true),
+    time_str_month: ({ offset }) => getMonthName(getOffsetDate(offset, "month").getMonth(), true),
 
     // project
     project_section: ({ outSlide, offset }) => {
@@ -1297,6 +1303,7 @@ const dynamicValues = {
         const nextSlideRef = getRefSlide(ref, slideIndex, 1)
         return show?.slides?.[nextSlideRef?.id]?.notes || ""
     }, // DEPRECATED
+    slide_change_time: () => getNextSlideTimeLeft(),
 
     // text
     slide_text: ({ show, ref, slideIndex, outSlide, offset }) => getSlideText({ outSlide, show, ref, slideIndex }, offset),
@@ -1331,10 +1338,10 @@ const dynamicValues = {
 
     // audio
     audio_title: ({ audioPath }) => getMetadata(audioPath).title || removeExtension(getFileName(audioPath)) || "",
-    audio_subtitle: ({ audioPath }) => (getMetadata(audioPath).subtitle || []).join(", "),
+    audio_subtitle: ({ audioPath }) => (getMetadata(audioPath).subtitles || []).join(", "),
     audio_artist: ({ audioPath }) => getArtist(getMetadata(audioPath)),
     audio_album: ({ audioPath }) => getMetadata(audioPath).album || "",
-    audio_genre: ({ audioPath }) => (getMetadata(audioPath).genre || []).join(", "),
+    audio_genre: ({ audioPath }) => (getMetadata(audioPath).genres || []).join(", "),
     audio_year: ({ audioPath }) => getMetadata(audioPath).date || "",
     // audio_cover: ({audioPath}) => getMetadata(audioPath).picture?.[0].data, // buffer
     // disk: {no: null, of: null}
@@ -1476,6 +1483,31 @@ function getSlideText({ outSlide, show, ref, slideIndex }, offset: number = 0) {
     return [slideItemLines.join("<br><br>"), ...slideItemLines]
 }
 
+function getNextSlideTimeLeft() {
+    if (isOutputWindow()) return requestDynamicValue("slide_change_time")
+
+    let timeLeft: number | null = null
+
+    // active show timeline
+    const showTimeline = getActiveTimelinePlayback("show")
+    if (showTimeline) {
+        const nextSlideTime = showTimeline.getNextActionTime("slide")
+        if (nextSlideTime !== null) {
+            timeLeft = Math.max(0, Math.ceil((nextSlideTime - showTimeline.currentTime) / 1000))
+        }
+    }
+
+    // next slide timer on the first active output
+    const outputId = getFirstActiveOutput()?.id || ""
+    const timer = get(slideTimers)[outputId]
+    if (timer?.timer && timer?.max) {
+        const timerLeft = Math.max(0, Math.ceil(timer.max - timer.time))
+        timeLeft = timeLeft === null ? timerLeft : Math.min(timeLeft, timerLeft)
+    }
+
+    return timeLeft === null ? "" : timeLeft.toString()
+}
+
 export function getVariableNameId(name: string) {
     if (typeof name !== "string") return ""
     return name.toLowerCase().trim().replaceAll(" ", "_")
@@ -1607,10 +1639,10 @@ function getMetadata(audioPath: string) {
     return get(audioData)[audioPath]?.metadata || {}
 }
 
+// artist is set from music-metadata's getArtist() in the main process
 function getArtist(metadata: ICommonTagsResult) {
     if (!metadata) return ""
-    const list = (metadata.artists?.length ? metadata.artists : [metadata.artist || metadata.albumartist || metadata.originalartist]).filter((a): a is string => Boolean(a))
-    return [...new Set(list.map((a) => a.trim()).filter(Boolean))].join(", ")
+    return metadata.artist || metadata.albumArtist || metadata.originalArtist || ""
 }
 
 // INTERACTION

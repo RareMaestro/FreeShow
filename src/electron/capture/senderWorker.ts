@@ -506,6 +506,7 @@ function presentFrames() {
         log: (text) => console.info("[present frames]", text),
         onListening: (info) => port.postMessage({ type: "presentWs", port: info.port, token: info.token }),
         onNeedTarget: (targetId) => port.postMessage({ type: "presentNeedTarget", targetId }),
+        onConnected: (targetId) => port.postMessage({ type: "presentConnected", targetId }),
         retain: (frame) => {
             const pb = servedPacer.get(frame)
             if (pb) pb.refs++
@@ -1353,7 +1354,7 @@ export function runSenderWorker(adapters: SenderAdapter[]) {
                 // native conversion to the card's YUV modes for frames the GPU did not produce in them
                 const osrMod = loadOsrCapture()
                 if (osrMod && typeof osrMod.convertBgraToCard === "function") BlackmagicSender.nativeCardConvert = (frame, w, h, f, into) => osrMod.convertBgraToCard(frame, w, h, f, into)
-                void BlackmagicSender.initialize(msg.outputId, msg.deviceIndex, msg.displayMode, msg.pixelFormat, msg.enableKeying, msg.audioChannels, msg.colorSpace).then(
+                void BlackmagicSender.initialize(msg.outputId, msg.deviceIndex, msg.displayMode, msg.pixelFormat, msg.enableKeying, msg.audioChannels, msg.colorSpace, msg.premultipliedAlpha).then(
                     () => bmdReportState(msg.outputId),
                     (err) => {
                         console.error("Blackmagic init failed:", err)
