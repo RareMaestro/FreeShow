@@ -42,8 +42,11 @@ stdout_lock = threading.Lock()
 
 def send(obj):
     with stdout_lock:
-        stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-        stdout.flush()
+        try:
+            stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            stdout.flush()
+        except (OSError, ValueError):
+            pass  # FreeShow is gone: keep going, so LibreOffice still gets closed
 
 
 def send_event(name, data):
@@ -144,6 +147,7 @@ class Impress:
         self.desktop = None
         self.doc = None
         self.path = ""
+        self.read_only = True
         self.blanked = 0  # 0, 3 = black, 4 = white (same numbers as PowerPoint)
         self.last_state = ""
         self.last_position = 0
@@ -407,6 +411,7 @@ class Impress:
             self.close_doc(keep_office=True)
         self.doc = doc
         self.path = path
+        self.read_only = read_only
         self.last_position = 0
         self.minimize_editor()
         return self.result_open()
@@ -490,6 +495,12 @@ class Impress:
         last = {"value": False}
 
         def close():
+            if doc is not None and self.read_only:
+                try:
+                    # the slideshow and the image export mark the deck as changed: LibreOffice would ask to save it
+                    doc.setModified(False)
+                except Exception:
+                    pass
             if self.controller():
                 try:
                     doc.Presentation.end()
